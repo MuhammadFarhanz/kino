@@ -1,0 +1,29 @@
+# Maintainer: Muhammad Farhan <https://github.com/MuhammadFarhanz/kino>
+pkgname=kino-bin
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="A fast, cinema-style desktop client for Jellyfin"
+arch=('x86_64')
+url="https://github.com/MuhammadFarhanz/kino"
+license=('MIT')
+depends=(
+  'mpv'
+  'webkit2gtk-4.1'
+  'gtk3'
+  'sqlite'
+  'dbus'
+)
+provides=('kino')
+conflicts=('kino')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/releases/download/v${pkgver}/kino-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  cd "${srcdir}/kino-${pkgver}-linux-x86_64"
+  install -Dm755 kino "${pkgdir}/usr/bin/kino"
+  install -Dm644 dev.freebuff.kino.desktop "${pkgdir}/usr/share/applications/dev.freebuff.kino.desktop"
+  install -Dm644 dev.freebuff.kino.metainfo.xml "${pkgdir}/usr/share/metainfo/dev.freebuff.kino.metainfo.xml"
+  install -Dm644 icons/32x32.png "${pkgdir}/usr/share/icons/hicolor/32x32/apps/dev.freebuff.kino.png"
+  install -Dm644 icons/128x128.png "${pkgdir}/usr/share/icons/hicolor/128x128/apps/dev.freebuff.kino.png"
+  install -Dm644 icons/256x256.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/dev.freebuff.kino.png"
+}

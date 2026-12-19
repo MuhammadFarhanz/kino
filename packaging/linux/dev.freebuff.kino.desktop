@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Kino
+GenericName=Jellyfin Media Player
+Comment=A fast, cinema-style desktop client for Jellyfin
+Exec=kino
+Icon=dev.freebuff.kino
+Terminal=false
+Type=Application
+Categories=AudioVideo;Video;Player;TV;
+Keywords=jellyfin;media;video;movies;tv;player;mpv;
+StartupNotify=true
+StartupWMClass=kino

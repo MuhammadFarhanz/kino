@@ -113,7 +113,32 @@ static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static CURRENT: Mutex<Option<ActivePlayer>> = Mutex::new(None);
 static STOP_CV: Condvar = Condvar::new();
 static OVERLAY_SCRIPT: OnceLock<String> = OnceLock::new();
-static WORKING_GPU_CONTEXT: OnceLock<&'static str> = OnceLock::new();
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RenderBackend {
+    vo: &'static str,
+    gpu_context: Option<&'static str>,
+}
+
+const RENDER_BACKENDS: &[RenderBackend] = &[
+    RenderBackend {
+        vo: "gpu",
+        gpu_context: Some("x11egl"),
+    },
+    RenderBackend {
+        vo: "gpu",
+        gpu_context: Some("x11"),
+    },
+    RenderBackend {
+        vo: "gpu",
+        gpu_context: Some("auto"),
+    },
+    RenderBackend {
+        vo: "x11",
+        gpu_context: None,
+    },
+];
+
+static WORKING_BACKEND: OnceLock<RenderBackend> = OnceLock::new();
 static SAVED_WINDOW_SIZE: Mutex<Option<(u32, u32)>> = Mutex::new(None);
 
 struct X11Api {
@@ -267,10 +292,22 @@ pub(crate) fn load_api() -> Result<&'static Api, String> {
     }
 }
 
+fn libmpv_candidates(override_path: Option<&str>) -> Vec<String> {
+    let mut candidates = Vec::with_capacity(4);
+    if let Some(path) = override_path.map(str::trim).filter(|p| !p.is_empty()) {
+        candidates.push(path.to_string());
+    }
+    for name in ["libmpv.so.2", "libmpv.so.1", "libmpv.so"] {
+        candidates.push(name.to_string());
+    }
+    candidates
+}
+
 unsafe fn open_library() -> Result<Api, String> {
     let mut last_error = String::new();
-    for name in ["libmpv.so.2", "libmpv.so.1", "libmpv.so"] {
-        let Ok(c_name) = CString::new(name) else { continue };
+    let override_path = std::env::var("KINO_LIBMPV_PATH").ok();
+    for name in libmpv_candidates(override_path.as_deref()) {
+        let Ok(c_name) = CString::new(name.as_str()) else { continue };
         let lib = libc::dlopen(c_name.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
         if lib.is_null() {
             last_error = format!("libmpv not found ({name})");
@@ -307,7 +344,9 @@ unsafe fn open_library() -> Result<Api, String> {
         });
     }
 
-    Err(format!("libmpv is not installed on this computer. {last_error}"))
+    Err(format!(
+        "libmpv is not installed on this computer ({last_error}). Install it via your package manager (Ubuntu/Debian: libmpv2, Fedora: mpv-libs, Arch: mpv, openSUSE: libmpv2) or use the Flatpak release."
+    ))
 }
 
 fn error_text(api: &Api, code: c_int) -> String {
@@ -737,19 +776,19 @@ pub fn start(app: AppHandle, options: &StartOptions<'_>) -> Result<(), String> {
     stop_current(api);
     force_c_numeric_locale();
 
-    // Reuse the detected working X11 GPU context so subsequent plays skip
+    // Reuse the detected working render backend so subsequent plays skip
     // probing failed contexts.
-    if let Some(ctx) = WORKING_GPU_CONTEXT.get() {
-        if start_with_context(api, &app, options, ctx).is_ok() {
+    if let Some(&backend) = WORKING_BACKEND.get() {
+        if start_with_backend(api, &app, options, backend).is_ok() {
             return Ok(());
         }
     }
 
     let mut last_error = String::new();
-    for gpu_context in ["x11egl", "x11"] {
-        match start_with_context(api, &app, options, gpu_context) {
+    for &backend in RENDER_BACKENDS {
+        match start_with_backend(api, &app, options, backend) {
             Ok(()) => {
-                let _ = WORKING_GPU_CONTEXT.set(gpu_context);
+                let _ = WORKING_BACKEND.set(backend);
                 return Ok(());
             }
             Err(error) => last_error = error,
@@ -758,11 +797,11 @@ pub fn start(app: AppHandle, options: &StartOptions<'_>) -> Result<(), String> {
     Err(last_error)
 }
 
-fn start_with_context(
+fn start_with_backend(
     api: &'static Api,
     app: &AppHandle,
     opts: &StartOptions<'_>,
-    gpu_context: &str,
+    backend: RenderBackend,
 ) -> Result<(), String> {
     use tauri::Manager;
 
@@ -780,7 +819,9 @@ fn start_with_context(
 
         let setup = (|| -> Result<(), String> {
             set_option(api, handle, "wid", &opts.xid.to_string())?;
-            set_option(api, handle, "gpu-context", gpu_context)?;
+            if let Some(gpu_context) = backend.gpu_context {
+                set_option(api, handle, "gpu-context", gpu_context)?;
+            }
             set_option(api, handle, "config", "no")?;
             set_option(api, handle, "terminal", "no")?;
             // Keep mpv alive between playlist replacements; our event loop controls quit.
@@ -801,18 +842,23 @@ fn start_with_context(
             set_option(api, handle, "hr-seek-framedrop", "yes")?;
             set_option(api, handle, "audio-pitch-correction", "yes")?;
 
-            // Hardware decoding + GPU renderer tuning.
-            set_option(api, handle, "vo", "gpu")?;
-            set_option(api, handle, "gpu-api", "opengl")?;
+            // Hardware decoding + renderer tuning.
+            set_option(api, handle, "vo", backend.vo)?;
+            if backend.vo == "gpu" {
+                set_option(api, handle, "gpu-api", "opengl")?;
+                let _ = set_option(api, handle, "gpu-shader-cache", "yes");
+                if let Some(cache_dir) = shader_cache_dir(&app) {
+                    let _ = set_option(api, handle, "gpu-shader-cache-dir", &cache_dir);
+                }
+                let _ = set_option(api, handle, "dither-depth", "auto");
+                // Fast, high-quality HDR tone mapping on OpenGL.
+                set_option(api, handle, "tone-mapping", "bt.2390")?;
+                set_option(api, handle, "hdr-compute-peak", "no")?;
+            }
             set_option(api, handle, "hwdec", "auto-safe")?;
             let _ = set_option(api, handle, "hwdec-codecs", "all");
             let _ = set_option(api, handle, "hwdec-software-fallback", "yes");
             set_option(api, handle, "vd-lavc-threads", "0")?;
-            let _ = set_option(api, handle, "gpu-shader-cache", "yes");
-            if let Some(cache_dir) = shader_cache_dir(&app) {
-                let _ = set_option(api, handle, "gpu-shader-cache-dir", &cache_dir);
-            }
-            let _ = set_option(api, handle, "dither-depth", "auto");
 
             // Network resilience & high-bitrate 4K read-ahead buffer.
             set_option(api, handle, "cache", "yes")?;
@@ -830,10 +876,6 @@ fn start_with_context(
                 "stream-lavf-o",
                 "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
             );
-
-            // Fast, high-quality HDR tone mapping on OpenGL.
-            set_option(api, handle, "tone-mapping", "bt.2390")?;
-            set_option(api, handle, "hdr-compute-peak", "no")?;
 
             // Subtitles & external audio isolation.
             set_option(api, handle, "sub-auto", "no")?;
@@ -1357,5 +1399,43 @@ pub fn stop() {
         if let Some(active) = slot.as_ref() {
             let _ = send_command(api, active.handle as Handle, "quit");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn libmpv_candidates_default_order() {
+        assert_eq!(
+            libmpv_candidates(None),
+            vec!["libmpv.so.2", "libmpv.so.1", "libmpv.so"]
+        );
+        assert_eq!(
+            libmpv_candidates(Some("   ")),
+            vec!["libmpv.so.2", "libmpv.so.1", "libmpv.so"]
+        );
+    }
+
+    #[test]
+    fn libmpv_candidates_prepends_override() {
+        assert_eq!(
+            libmpv_candidates(Some("/custom/libmpv.so.2")),
+            vec![
+                "/custom/libmpv.so.2",
+                "libmpv.so.2",
+                "libmpv.so.1",
+                "libmpv.so"
+            ]
+        );
+    }
+
+    #[test]
+    fn render_backends_prefer_gpu_then_software_fallback() {
+        assert_eq!(RENDER_BACKENDS[0].vo, "gpu");
+        assert_eq!(RENDER_BACKENDS[0].gpu_context, Some("x11egl"));
+        assert_eq!(RENDER_BACKENDS.last().unwrap().vo, "x11");
+        assert_eq!(RENDER_BACKENDS.last().unwrap().gpu_context, None);
     }
 }

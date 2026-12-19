@@ -1,0 +1,207 @@
+name: Release Linux
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (defaults to v<package.json version>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-native:
+    name: Build DEB, RPM, AppImage & Tarball
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version and tag
+        id: meta
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="v${VERSION}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libdbus-1-dev \
+            libsqlite3-dev \
+            libmpv-dev \
+            rpm \
+            file
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm run test:all
+
+      - name: Build Tauri Linux bundles (.deb, .rpm, .AppImage)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: npm run tauri build -- --bundles deb,rpm,appimage
+
+      - name: Package portable tarball (.tar.gz)
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          STAGE="kino-${VERSION}-linux-x86_64"
+          mkdir -p "${STAGE}/icons"
+          cp src-tauri/target/release/kino "${STAGE}/kino"
+          chmod +x "${STAGE}/kino"
+          cp packaging/linux/dev.freebuff.kino.desktop "${STAGE}/"
+          cp packaging/linux/dev.freebuff.kino.metainfo.xml "${STAGE}/"
+          cp src-tauri/icons/32x32.png "${STAGE}/icons/32x32.png"
+          cp src-tauri/icons/128x128.png "${STAGE}/icons/128x128.png"
+          cp src-tauri/icons/128x128@2x.png "${STAGE}/icons/256x256.png"
+          tar -czf "${STAGE}.tar.gz" "${STAGE}"
+
+      - name: Collect native bundles
+        run: |
+          mkdir -p release-native
+          cp src-tauri/target/release/bundle/deb/*.deb release-native/
+          cp src-tauri/target/release/bundle/rpm/*.rpm release-native/
+          cp src-tauri/target/release/bundle/appimage/*.AppImage release-native/
+          cp kino-*.tar.gz release-native/
+          ls -lh release-native/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-native-bundles
+          path: release-native/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kino-linux-binary
+          path: src-tauri/target/release/kino
+
+  build-flatpak:
+    name: Build Flatpak Bundle
+    needs: build-linux-native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kino-linux-binary
+          path: packaging/flatpak
+
+      - name: Mark binary executable
+        run: chmod +x packaging/flatpak/kino
+
+      - name: Install Flatpak & Flatpak Builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub \
+            org.gnome.Platform//47 \
+            org.gnome.Sdk//47 \
+            org.freedesktop.Platform.ffmpeg-full//24.08
+
+      - name: Cache Flatpak build dependencies
+        uses: actions/cache@v4
+        with:
+          path: .flatpak-builder/ccache
+          key: flatpak-ccache-gnome47-${{ hashFiles('packaging/flatpak/dev.freebuff.kino.yml') }}
+          restore-keys: |
+            flatpak-ccache-gnome47-
+
+      - name: Build Flatpak and export single-file bundle
+        run: |
+          VERSION="${{ needs.build-linux-native.outputs.version }}"
+          flatpak-builder \
+            --user \
+            --force-clean \
+            --ccache \
+            --repo=flatpak-repo \
+            flatpak-build \
+            packaging/flatpak/dev.freebuff.kino.yml
+          flatpak build-bundle \
+            flatpak-repo \
+            "Kino-${VERSION}-x86_64.flatpak" \
+            dev.freebuff.kino \
+            --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
+          ls -lh "Kino-${VERSION}-x86_64.flatpak"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-flatpak-bundle
+          path: Kino-*-x86_64.flatpak
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-linux-native, build-flatpak]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-native-bundles
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-flatpak-bundle
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build-linux-native.outputs.tag }}
+          name: Kino ${{ needs.build-linux-native.outputs.tag }}
+          generate_release_notes: true
+          body: |
+            ## Linux Downloads
+
+            - **All Distros (Recommended — bundles `libmpv` + codecs):** Download `Kino-*-x86_64.flatpak` and install with:
+              ```sh
+              flatpak install --user ./Kino-*-x86_64.flatpak
+              ```
+            - **Ubuntu / Debian / Mint / Pop!_OS:** Download `*.deb` and install with `sudo apt install ./kino_*.deb`
+            - **Fedora / openSUSE / RHEL:** Download `*.rpm` and install with `sudo dnf install ./kino-*.rpm`
+            - **Portable (Any Distro):** Download `*.AppImage`, `chmod +x`, and run (requires system `libmpv2` / `mpv-libs` / `mpv`)
+            - **Arch Linux:** Use [`packaging/arch/PKGBUILD`](https://github.com/MuhammadFarhanz/kino/blob/main/packaging/arch/PKGBUILD) or download the `.tar.gz` archive
+          files: |
+            release-assets/*

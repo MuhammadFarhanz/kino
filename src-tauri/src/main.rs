@@ -184,12 +184,28 @@ async fn player_set_user_data(key: String, value: String) -> Result<(), String> 
     }
 }
 
-fn main() {
+#[cfg(target_os = "linux")]
+fn has_nvidia_driver() -> bool {
+    std::path::Path::new("/proc/driver/nvidia/version").exists()
+        || std::path::Path::new("/sys/module/nvidia").exists()
+}
+
+#[cfg(target_os = "linux")]
+fn configure_linux_env() {
     // libmpv draws into an X11 window, so use the X11 backend of GTK.
-    #[cfg(target_os = "linux")]
     if std::env::var_os("GDK_BACKEND").is_none() {
         std::env::set_var("GDK_BACKEND", "x11");
     }
+    // WebKitGTK's DMABuf renderer often renders a blank window on NVIDIA
+    // drivers under X11/XWayland; disable it automatically unless overridden.
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() && has_nvidia_driver() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+}
+
+fn main() {
+    #[cfg(target_os = "linux")]
+    configure_linux_env();
 
     tauri::Builder::default()
         .setup(|app| {

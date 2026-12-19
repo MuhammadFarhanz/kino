@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.freebuff.kino</id>
+  <name>Kino</name>
+  <summary>A fast, cinema-style desktop client for Jellyfin</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <description>
+    <p>
+      Kino is a fast, cinema-style desktop client for Jellyfin built with Tauri,
+      Svelte, and embedded libmpv.
+    </p>
+    <ul>
+      <li>Direct play and hardware decoding via embedded libmpv</li>
+      <li>Native libass subtitle rendering for ASS, SSA, and SRT tracks</li>
+      <li>Featured banner, Continue Watching, Next Up, filters, and quick search</li>
+      <li>Mini player, Linux MPRIS media controls, live WebSocket sync, and local SQLite caching</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">dev.freebuff.kino.desktop</launchable>
+
+  <url type="homepage">https://github.com/MuhammadFarhanz/kino</url>
+  <url type="bugtracker">https://github.com/MuhammadFarhanz/kino/issues</url>
+
+  <developer id="dev.freebuff">
+    <name>Muhammad Farhan</name>
+  </developer>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.2.0" date="2026-12-20">
+      <description>
+        <p>Cross-distro Linux release with Flatpak, DEB, RPM, AppImage, and Arch packaging.</p>
+      </description>
+    </release>
+  </releases>
+</component>

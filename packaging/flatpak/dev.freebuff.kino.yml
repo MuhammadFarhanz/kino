@@ -1,0 +1,119 @@
+id: dev.freebuff.kino
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: kino
+
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --own-name=org.mpris.MediaPlayer2.kino
+  - --talk-name=org.freedesktop.ScreenSaver
+  - --env=GDK_BACKEND=x11
+
+add-extensions:
+  org.freedesktop.Platform.ffmpeg-full:
+    directory: lib/ffmpeg
+    version: '24.08'
+    add-ld-path: .
+    no-autodownload: false
+    autodelete: false
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/man
+  - '*.a'
+  - '*.la'
+
+modules:
+  - name: luajit
+    no-autogen: true
+    make-args:
+      - PREFIX=/app
+    make-install-args:
+      - PREFIX=/app
+    sources:
+      - type: git
+        url: https://github.com/LuaJIT/LuaJIT.git
+        branch: v2.1
+    cleanup:
+      - /bin
+
+  - name: libass
+    buildsystem: autotools
+    config-opts:
+      - --disable-static
+    sources:
+      - type: git
+        url: https://github.com/libass/libass.git
+        tag: '0.17.3'
+
+  - name: libplacebo
+    buildsystem: meson
+    config-opts:
+      - -Dvulkan=disabled
+      - -Dshaderc=disabled
+      - -Dglslang=disabled
+      - -Dd3d11=disabled
+      - -Ddemos=false
+      - -Dtests=false
+      - -Dopengl=enabled
+      - -Dlcms=disabled
+    sources:
+      - type: git
+        url: https://code.videolan.org/videolan/libplacebo.git
+        tag: v7.349.0
+
+  - name: mpv
+    buildsystem: meson
+    config-opts:
+      - -Dlibmpv=true
+      - -Dcplayer=false
+      - -Dmanpage-build=disabled
+      - -Dhtml-build=disabled
+      - -Dpdf-build=disabled
+      - -Dlua=luajit
+      - -Dgl=enabled
+      - -Degl-x11=enabled
+      - -Dgl-x11=enabled
+      - -Dx11=enabled
+      - -Dvaapi=enabled
+      - -Dvaapi-x11=enabled
+      - -Dvaapi-drm=enabled
+      - -Dpulse=enabled
+      - -Dpipewire=enabled
+      - -Dalsa=enabled
+      - -Dvulkan=disabled
+      - -Dwayland=disabled
+    sources:
+      - type: git
+        url: https://github.com/mpv-player/mpv.git
+        tag: v0.39.0
+
+  - name: kino
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/lib/ffmpeg
+      - install -Dm755 kino /app/bin/kino
+      - install -Dm644 dev.freebuff.kino.desktop /app/share/applications/dev.freebuff.kino.desktop
+      - install -Dm644 dev.freebuff.kino.metainfo.xml /app/share/metainfo/dev.freebuff.kino.metainfo.xml
+      - install -Dm644 32x32.png /app/share/icons/hicolor/32x32/apps/dev.freebuff.kino.png
+      - install -Dm644 128x128.png /app/share/icons/hicolor/128x128/apps/dev.freebuff.kino.png
+      - install -Dm644 128x128@2x.png /app/share/icons/hicolor/256x256/apps/dev.freebuff.kino.png
+    sources:
+      - type: file
+        path: kino
+      - type: file
+        path: ../linux/dev.freebuff.kino.desktop
+      - type: file
+        path: ../linux/dev.freebuff.kino.metainfo.xml
+      - type: file
+        path: ../../src-tauri/icons/32x32.png
+      - type: file
+        path: ../../src-tauri/icons/128x128.png
+      - type: file
+        path: ../../src-tauri/icons/128x128@2x.png
