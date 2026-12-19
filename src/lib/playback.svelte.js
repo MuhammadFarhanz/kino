@@ -1,0 +1,350 @@
+import { invoke, listen, isTauri } from './tauri.js';
+import {
+  backdropUrl,
+  getPlayback,
+  getSeriesEpisodes,
+  reportPlaybackStart,
+  reportPlaybackProgress,
+  reportPlaybackStopped
+} from './api.js';
+import { ui, notify, recordProgress } from './state.svelte.js';
+import { episodeCode } from './format.js';
+import { themeById, paletteString } from './themes.js';
+import { searchSubtitles } from './subtitles.js';
+
+export const player = $state({
+  starting: false,
+  embedded: false,
+  item: null,
+  backdrop: null
+});
+
+let session = null;
+let activePlayback = null;
+let startSeq = 0;
+let closeSeq = 0;
+
+const SUB_SCALE = { small: 0.8, normal: 1, large: 1.25, huge: 1.5 };
+const SUB_POS = { bottom: 100, raised: 90, high: 80 };
+
+function segmentParam(segments) {
+  if (!Array.isArray(segments) || segments.length === 0) return null;
+  return segments
+    .map(
+      (seg) =>
+        `${seg.Type}:${(seg.StartTicks / 10_000_000).toFixed(2)}:${(seg.EndTicks / 10_000_000).toFixed(2)}`
+    )
+    .join(';');
+}
+
+function playbackSubtitle(item) {
+  if (!item) return '';
+  if (item.Type === 'Episode') {
+    const code = episodeCode(item);
+    return item.SeriesName ? `${item.SeriesName} · ${code}` : code;
+  }
+  if (item.SeriesName) return item.SeriesName;
+  return item.ProductionYear ? String(item.ProductionYear) : '';
+}
+
+function nextEpisodeMeta(nextItem) {
+  if (!nextItem) return { title: null, subtitle: null };
+  const title = nextItem.Name || 'Next Episode';
+  const subtitle =
+    nextItem.Type === 'Episode' ? episodeCode(nextItem) : playbackSubtitle(nextItem) || null;
+  return { title, subtitle };
+}
+
+function resolveNextInList(list, item) {
+  let queue = Array.isArray(list) && list.length > 0 ? list : [item];
+  let index = queue.findIndex((entry) => entry.Id === item.Id);
+  if (index < 0) {
+    queue = [item, ...queue];
+    index = 0;
+  }
+  return { queue, nextItem: queue[index + 1] ?? null };
+}
+
+function finalizePlayback(current, posSec, durSec, started) {
+  if (!current || !started) return { completed: false };
+  const positionTicks = Math.max(0, Math.floor((posSec ?? 0) * 10_000_000));
+  const completed = durSec > 0 && posSec / durSec >= 0.9;
+  reportPlaybackStopped(session, { ...current, positionTicks });
+  recordProgress(current.itemId, {
+    positionTicks,
+    completed,
+    wasPlayed: current.wasPlayed
+  });
+  return { completed };
+}
+
+async function pushNextMetadata(nextItem) {
+  const meta = nextEpisodeMeta(nextItem);
+  try {
+    await Promise.all([
+      invoke('player_set_user_data', { key: 'next-title', value: meta.title ?? '' }),
+      invoke('player_set_user_data', { key: 'next-subtitle', value: meta.subtitle ?? '' }),
+      invoke('player_set_user_data', { key: 'has-next', value: nextItem ? '1' : '0' })
+    ]);
+  } catch {
+    /* player closed before queue finished resolving */
+  }
+}
+
+// Register the native player listeners. Returns a cleanup function.
+export async function initPlayback(nextSession) {
+  session = nextSession;
+  if (!isTauri) return () => {};
+
+  const offStarted = await listen('player-started', () => {
+    player.starting = false;
+    player.embedded = true;
+  });
+
+  const offProgress = await listen('player-progress', (event) => {
+    if (!activePlayback || !Array.isArray(event.payload)) return;
+    const [posSec, , isPaused] = event.payload;
+    const positionTicks = Math.max(0, Math.floor((posSec ?? 0) * 10_000_000));
+    reportPlaybackProgress(session, { ...activePlayback, positionTicks, isPaused });
+  });
+
+  // Seamless in-place next-episode transition: keep mpv alive and hot-swap `loadfile`.
+  const offNextRequested = await listen('player-next-requested', (event) => {
+    const current = activePlayback;
+    if (!current) return;
+    const [posSec = 0, durSec = 0, started = true] = Array.isArray(event.payload)
+      ? event.payload
+      : [];
+    finalizePlayback(current, posSec, durSec, started);
+
+    const next = current.nextItem;
+    if (next) {
+      startPlayback(session, next, current.queue, { reuse: true });
+    } else {
+      stopPlayback();
+    }
+  });
+
+  const offClosed = await listen('player-closed', (event) => {
+    closeSeq++;
+    const current = activePlayback;
+    activePlayback = null;
+    player.embedded = false;
+    player.starting = false;
+    player.item = null;
+    player.backdrop = null;
+    if (!current) return;
+
+    const [posSec = 0, durSec = 0, wantNext = false, started = false] = Array.isArray(
+      event.payload
+    )
+      ? event.payload
+      : [];
+    const { completed } = finalizePlayback(current, posSec, durSec, started);
+
+    const next = current.nextItem;
+    if (started && next && (wantNext || (completed && ui.prefs.autoplayNext))) {
+      startPlayback(session, next, current.queue);
+    } else if (started && completed) {
+      notify(`Finished “${current.title}”`, 'success');
+    }
+  });
+
+  // The player's subtitle menu asks the app to search the user's plugins.
+  const offSubtitleSearch = await listen('subtitle-search', async (event) => {
+    const token = typeof event.payload === 'string' ? event.payload : '';
+    const item = player.item;
+    let payload;
+    try {
+      if (!item) throw new Error('Nothing is playing.');
+      const plugins = Array.isArray(ui.prefs.subtitlePlugins) ? ui.prefs.subtitlePlugins : [];
+      const found = await searchSubtitles(session, item, plugins);
+      if (found.results.length === 0) {
+        throw new Error(found.errors?.[0] ?? 'No subtitles found.');
+      }
+      payload = { token, status: 'done', results: found.results };
+    } catch (err) {
+      payload = { token, status: 'error', results: [], message: String(err?.message ?? err) };
+    }
+    try {
+      await invoke('player_set_user_data', {
+        key: 'sub-results',
+        value: JSON.stringify(payload)
+      });
+    } catch {
+      /* the player closed while the search was running */
+    }
+  });
+
+  return () => {
+    offStarted?.();
+    offProgress?.();
+    offNextRequested?.();
+    offClosed?.();
+    offSubtitleSearch?.();
+    session = null;
+  };
+}
+
+export async function startPlayback(s, rawItem, queue = null, { reuse = false } = {}) {
+  if (!s || !rawItem) return;
+  if (!isTauri) {
+    notify('Video playback is only available in the desktop app.', 'info');
+    return;
+  }
+  if (player.starting && !reuse) return;
+
+  const my = ++startSeq;
+  const item = rawItem;
+  if (!reuse) {
+    player.starting = true;
+    player.backdrop = backdropUrl(s, item, 1400);
+  }
+  player.item = item;
+
+  try {
+    let resolvedQueue = Array.isArray(queue) && queue.length > 0 ? queue : null;
+    let episodesPromise = null;
+
+    // Kick off series episode fetch in parallel so it never delays PlaybackInfo
+    // or video startup. If it resolves later, we push next-episode metadata live.
+    if (!resolvedQueue && item.Type === 'Episode' && item.SeriesId) {
+      episodesPromise = getSeriesEpisodes(s, item.SeriesId)
+        .then((episodes) => {
+          if (Array.isArray(episodes) && episodes.length > 0) {
+            resolvedQueue = episodes;
+            return episodes;
+          }
+          return null;
+        })
+        .catch(() => null);
+    }
+
+    const playback = await getPlayback(s, item);
+    if (my !== startSeq) return;
+
+    const { queue: list, nextItem } = resolveNextInList(resolvedQueue, item);
+    const nextMeta = nextEpisodeMeta(nextItem);
+
+    let startSeconds = item.UserData?.PlaybackPositionTicks
+      ? item.UserData.PlaybackPositionTicks / 10_000_000
+      : 0;
+    if (item.RunTimeTicks && startSeconds * 10_000_000 > item.RunTimeTicks * 0.97) {
+      startSeconds = 0;
+    }
+    const playbackMode = playback.method === 'ServerTranscode' ? 'Server Transcode' : 'Direct Play';
+
+    const palette = paletteString(themeById(ui.prefs.theme));
+    const closeMark = closeSeq;
+    const poster = item.SeriesId
+      ? `${s.server}/Items/${item.SeriesId}/Images/Primary?maxWidth=256&quality=80`
+      : `${s.server}/Items/${item.Id}/Images/Primary?maxWidth=256&quality=80`;
+
+    await invoke('play', {
+      url: playback.url,
+      title: item.Name ?? 'Kino',
+      subtitle: playbackSubtitle(item) || null,
+      palette,
+      playbackMode,
+      hasNext: Boolean(nextItem),
+      nextTitle: nextMeta.title,
+      nextSubtitle: nextMeta.subtitle,
+      autoplayNext: Boolean(ui.prefs.autoplayNext),
+      reduceMotion: Boolean(ui.prefs.reduceMotion),
+      startSeconds,
+      subtitles: playback.subtitles,
+      segments: segmentParam(playback.segments),
+      subtitleScale: SUB_SCALE[ui.prefs.subSize] ?? 1,
+      subtitlePosition: SUB_POS[ui.prefs.subPosition] ?? 100,
+      subtitleBackground: ui.prefs.subBackground ?? 'shadow',
+      audioLang: ui.prefs.preferredAudioLang || null,
+      subtitleLang: ui.prefs.preferredSubtitleLang || null,
+      itemId: item.Id,
+      seriesId: item.SeriesId || null,
+      posterUrl: poster,
+      reuse
+    });
+
+    if (my !== startSeq) {
+      invoke('stop_playback').catch(() => {});
+      return;
+    }
+    if (!reuse && closeSeq !== closeMark) return;
+
+    activePlayback = {
+      itemId: item.Id,
+      mediaSourceId: playback.mediaSourceId,
+      playSessionId: playback.playSessionId,
+      method: playback.method,
+      nextItem,
+      queue: list,
+      title: item.Name ?? '',
+      wasPlayed: Boolean(item.UserData?.Played)
+    };
+
+    // If the episode queue finishes after playback started, patch the live player.
+    if (episodesPromise && !nextItem) {
+      episodesPromise.then((episodes) => {
+        if (!episodes || my !== startSeq || !activePlayback || activePlayback.itemId !== item.Id) {
+          return;
+        }
+        const resolved = resolveNextInList(episodes, item);
+        activePlayback.queue = resolved.queue;
+        activePlayback.nextItem = resolved.nextItem;
+        if (resolved.nextItem) {
+          pushNextMetadata(resolved.nextItem);
+        }
+      });
+    }
+
+    reportPlaybackStart(s, {
+      ...activePlayback,
+      positionTicks: Math.floor(startSeconds * 10_000_000)
+    });
+    if (playback.method === 'ServerTranscode') {
+      notify('The server is transcoding this file. It does not direct play.', 'info');
+    }
+  } catch (err) {
+    if (my !== startSeq) return;
+    if (reuse) {
+      invoke('stop_playback').catch(() => {});
+    }
+    activePlayback = null;
+    player.starting = false;
+    player.embedded = false;
+    player.item = null;
+    player.backdrop = null;
+    notify(`Could not play: ${err?.message ?? err}`, 'error');
+  }
+}
+
+export async function stopPlayback() {
+  const wasStarting = player.starting;
+  startSeq++;
+  if (wasStarting) {
+    activePlayback = null;
+    player.starting = false;
+    player.embedded = false;
+    player.item = null;
+    player.backdrop = null;
+  }
+  try {
+    await invoke('stop_playback');
+  } catch (err) {
+    notify(`Could not stop the player: ${err?.message ?? err}`, 'error');
+  }
+  if (!activePlayback) {
+    player.starting = false;
+    player.embedded = false;
+    player.item = null;
+    player.backdrop = null;
+  }
+}
+
+export function currentPlaybackExists() {
+  return Boolean(activePlayback || player.starting || player.embedded);
+}
+
+export function currentSession() {
+  return session;
+}
