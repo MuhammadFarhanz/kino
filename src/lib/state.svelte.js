@@ -1,25 +1,103 @@
-import { setFavorite, setPlayed } from './api.js';
+import { clearItemProgress, setFavorite, setPlayed } from './api.js';
+
+export const HOME_SECTION_CATALOG = [
+  {
+    id: 'hero',
+    label: 'Featured Banner',
+    description: 'Random featured movies and shows at the top',
+    defaultEnabled: true
+  },
+  {
+    id: 'continue',
+    label: 'Continue Watching',
+    description: 'Movies and episodes you started or watched',
+    defaultEnabled: true
+  },
+  {
+    id: 'top-movies',
+    label: 'Top Rated Movies',
+    description: 'Highest-rated movies (7.8+)',
+    defaultEnabled: true
+  },
+  {
+    id: 'top-series',
+    label: 'Top Rated Shows',
+    description: 'Highest-rated TV shows (7.8+)',
+    defaultEnabled: true
+  },
+  {
+    id: 'collections',
+    label: 'Collections',
+    description: 'Box sets and movie collections',
+    defaultEnabled: true
+  },
+  {
+    id: 'mylist',
+    label: 'My List',
+    description: 'Your saved favorites',
+    defaultEnabled: true
+  },
+  {
+    id: 'latest',
+    label: 'Recently Added',
+    description: 'Newest additions to your library',
+    defaultEnabled: true
+  },
+  {
+    id: 'nextup',
+    label: 'Next Up',
+    description: 'Next unwatched episode for shows you watch',
+    defaultEnabled: false
+  }
+];
+
+export function defaultHomeSections() {
+  return HOME_SECTION_CATALOG.map(({ id, defaultEnabled }) => ({ id, enabled: defaultEnabled }));
+}
+
+export function normalizeHomeSections(raw) {
+  const validIds = new Set(HOME_SECTION_CATALOG.map((s) => s.id));
+  const seen = new Set();
+  const out = [];
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (!entry || !validIds.has(entry.id) || seen.has(entry.id)) continue;
+      seen.add(entry.id);
+      out.push({ id: entry.id, enabled: Boolean(entry.enabled) });
+    }
+  }
+  for (const def of HOME_SECTION_CATALOG) {
+    if (!seen.has(def.id)) {
+      out.push({ id: def.id, enabled: def.defaultEnabled });
+    }
+  }
+  return out;
+}
 
 const PREFS_KEY = 'jellyfin.prefs';
 const DEFAULT_PREFS = {
   autoplayNext: true,
   reduceMotion: false,
-  theme: 'lime',
+  hudMode: 'svelte',
+  theme: 'mono',
   navLayout: 'sidebar',
   subSize: 'normal',
   subPosition: 'bottom',
   subBackground: 'shadow',
   preferredAudioLang: '',
   preferredSubtitleLang: '',
-  subtitlePlugins: []
+  subtitlePlugins: [],
+  homeSections: defaultHomeSections()
 };
 
 function loadPrefs() {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    return raw ? { ...DEFAULT_PREFS, ...JSON.parse(raw) } : { ...DEFAULT_PREFS };
+    const merged = raw ? { ...DEFAULT_PREFS, ...JSON.parse(raw) } : { ...DEFAULT_PREFS };
+    merged.homeSections = normalizeHomeSections(merged.homeSections);
+    return merged;
   } catch {
-    return { ...DEFAULT_PREFS };
+    return { ...DEFAULT_PREFS, homeSections: defaultHomeSections() };
   }
 }
 
@@ -164,13 +242,75 @@ export async function togglePlayed(session, rawItem) {
   }
 }
 
+export async function removeFromContinueWatching(session, rawItem) {
+  const item = withUserData(rawItem);
+  const prev = overrides[item.Id] ? { ...overrides[item.Id] } : null;
+  overrides[item.Id] = {
+    ...(overrides[item.Id] ?? {}),
+    Played: false,
+    PlaybackPositionTicks: 0
+  };
+  const label = item.Type === 'Episode' && item.SeriesName ? item.SeriesName : item.Name;
+  notify(`Removed “${label}” from Continue Watching`, 'info');
+  try {
+    await clearItemProgress(session, item);
+  } catch (err) {
+    if (prev) overrides[item.Id] = prev;
+    else delete overrides[item.Id];
+    notify(`Could not remove item: ${err?.message ?? err}`, 'error');
+    throw err;
+  }
+}
+
+function nextUpStorageKey(userId) {
+  return `jellyfin.hiddenNextUp:${userId}`;
+}
+
+export function loadHiddenNextUp(userId) {
+  if (!userId) return new Set();
+  try {
+    const raw = localStorage.getItem(nextUpStorageKey(userId));
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function hideNextUpSeries(userId, key) {
+  if (!userId || !key) return new Set();
+  const set = loadHiddenNextUp(userId);
+  set.add(key);
+  try {
+    localStorage.setItem(nextUpStorageKey(userId), JSON.stringify([...set]));
+  } catch {
+    /* storage unavailable */
+  }
+  return set;
+}
+
+export function unhideNextUpSeries(userId, key) {
+  if (!userId || !key) return;
+  const set = loadHiddenNextUp(userId);
+  if (!set.delete(key)) return;
+  try {
+    localStorage.setItem(nextUpStorageKey(userId), JSON.stringify([...set]));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 // Called when the player closes so cards and rows reflect the new position.
-export function recordProgress(itemId, { positionTicks = 0, completed = false, wasPlayed = false } = {}) {
+export function recordProgress(
+  itemId,
+  { positionTicks = 0, completed = false, wasPlayed = false, refresh = true } = {}
+) {
   const prev = overrides[itemId] ?? {};
   overrides[itemId] = {
     ...prev,
     PlaybackPositionTicks: completed ? 0 : positionTicks,
-    Played: completed ? true : (prev.Played ?? wasPlayed)
+    Played: completed ? true : (prev.Played ?? wasPlayed),
+    LastPlayedDate: new Date().toISOString()
   };
-  ui.refresh++;
+  if (refresh) ui.refresh++;
 }

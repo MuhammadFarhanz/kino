@@ -1,7 +1,9 @@
 <script>
+  import { untrack } from 'svelte';
   import { getItems } from './api.js';
   import { ui, withUserData, navigate } from './state.svelte.js';
-  import { cachePut } from './cache.js';
+  import { cacheGet, cachePut } from './cache.js';
+  import { cn } from './utils.js';
   import Icon from './Icon.svelte';
   import Button from './ui/Button.svelte';
   import MediaCard from './MediaCard.svelte';
@@ -10,8 +12,21 @@
 
   let items = $state([]);
   let loading = $state(true);
+  let refreshing = $state(false);
+  let hasLoaded = $state(false);
+  let showSkeleton = $state(false);
   let error = $state('');
   let loadSeq = 0;
+  let skeletonTimer = null;
+
+  function clearSkeletonTimer() {
+    if (skeletonTimer) {
+      clearTimeout(skeletonTimer);
+      skeletonTimer = null;
+    }
+  }
+
+  $effect(() => () => clearSkeletonTimer());
 
   function cacheKey() {
     return `mylist:${session.userId}`;
@@ -20,8 +35,27 @@
   async function load() {
     const seq = ++loadSeq;
     const s = session;
+    clearSkeletonTimer();
     loading = true;
     error = '';
+
+    if (!hasLoaded) {
+      skeletonTimer = setTimeout(() => {
+        skeletonTimer = null;
+        if (loading && !hasLoaded && items.length === 0) showSkeleton = true;
+      }, 180);
+
+      const saved = await cacheGet(cacheKey());
+      if (seq !== loadSeq) return;
+      if (saved && Array.isArray(saved.Items)) {
+        clearSkeletonTimer();
+        items = saved.Items;
+        hasLoaded = true;
+        showSkeleton = false;
+        loading = false;
+      }
+    }
+
     try {
       const data = await getItems(s, '', {
         includeItemTypes: 'Movie,Series,BoxSet',
@@ -33,20 +67,33 @@
       });
       if (seq !== loadSeq) return;
       items = data?.Items ?? [];
+      hasLoaded = true;
       cachePut(cacheKey(), { Items: items }, 60 * 10);
     } catch (err) {
       if (seq !== loadSeq) return;
+      hasLoaded = true;
       if (items.length === 0) error = `Could not load My List: ${err?.message ?? err}`;
     } finally {
-      if (seq === loadSeq) loading = false;
+      if (seq === loadSeq) {
+        clearSkeletonTimer();
+        showSkeleton = false;
+        loading = false;
+      }
     }
   }
 
   $effect(() => {
     const tick = ui.refresh;
     void tick;
-    load();
+    untrack(() => load());
   });
+
+  async function triggerRefresh() {
+    if (refreshing) return;
+    refreshing = true;
+    await load();
+    refreshing = false;
+  }
 
   const rendered = $derived(
     items.map(withUserData).filter((item) => item.UserData?.IsFavorite !== false)
@@ -64,23 +111,25 @@
     <Button
       variant="ghost"
       size="icon-sm"
-      onclick={load}
+      onclick={triggerRefresh}
       title="Refresh My List"
       aria-label="Refresh My List"
     >
-      <Icon name="refresh" class="size-4" />
+      <Icon name="refresh" class={cn('size-4', refreshing && 'animate-spin text-primary')} />
     </Button>
   </div>
 
-  {#if loading && items.length === 0}
-    <div class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-6">
-      {#each Array(8) as _, i (i)}
-        <div>
-          <div class="skeleton aspect-[2/3] w-full rounded-md"></div>
-          <div class="skeleton mt-2 h-3.5 w-3/4 rounded-sm"></div>
-        </div>
-      {/each}
-    </div>
+  {#if !hasLoaded && loading && items.length === 0}
+    {#if showSkeleton}
+      <div class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-6">
+        {#each Array(8) as _, i (i)}
+          <div>
+            <div class="skeleton aspect-[2/3] w-full rounded-md"></div>
+            <div class="skeleton mt-2 h-3.5 w-3/4 rounded-sm"></div>
+          </div>
+        {/each}
+      </div>
+    {/if}
   {:else if error && items.length === 0}
     <div class="mx-auto mt-16 max-w-sm rounded-lg border border-destructive/30 bg-card p-6 text-center">
       <Icon name="circle-x" class="mx-auto size-8 text-destructive" />

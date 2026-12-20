@@ -9,10 +9,22 @@
   let canLeft = $state(false);
   let canRight = $state(false);
 
+  let rafId = 0;
+
   function update() {
     if (!scroller) return;
-    canLeft = scroller.scrollLeft > 4;
-    canRight = scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 4;
+    const nextLeft = scroller.scrollLeft > 4;
+    const nextRight = scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 4;
+    if (canLeft !== nextLeft) canLeft = nextLeft;
+    if (canRight !== nextRight) canRight = nextRight;
+  }
+
+  function scheduleUpdate() {
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      update();
+    });
   }
 
   function scrollBy(direction) {
@@ -25,12 +37,13 @@
 
   onMount(() => {
     update();
-    const observer = new MutationObserver(update);
-    observer.observe(scroller, { childList: true, subtree: true });
-    const resize = new ResizeObserver(update);
+    const observer = new MutationObserver(scheduleUpdate);
+    observer.observe(scroller, { childList: true });
+    const resize = new ResizeObserver(scheduleUpdate);
     resize.observe(scroller);
     const timer = setTimeout(update, 300);
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       observer.disconnect();
       resize.disconnect();
       clearTimeout(timer);
@@ -38,7 +51,7 @@
   });
 </script>
 
-<section class="group/row relative">
+<section class="row-contain group/row relative">
   <div class="mb-2 flex items-center justify-between gap-3">
     <div class="flex min-w-0 items-baseline gap-2">
       <h2 class="truncate text-[15px] font-semibold tracking-tight">{title}</h2>
@@ -80,8 +93,8 @@
 
   <div
     bind:this={scroller}
-    class="row-scroll -mx-2 flex snap-x gap-4 overflow-x-auto px-2 pt-1.5 pb-3"
-    onscroll={update}
+    class="row-scroll -mx-2 flex gap-4 overflow-x-auto px-2 pt-1.5 pb-3"
+    onscroll={scheduleUpdate}
   >
     {@render children()}
   </div>

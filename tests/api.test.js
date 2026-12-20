@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   backdropUrl,
+  getHomeData,
   getPlayback,
   getSeriesEpisodes,
   imageUrl,
   login,
+  sortResumeByNewest,
   thumbUrl
 } from '../src/lib/api.js';
 
@@ -203,6 +205,73 @@ describe('getPlayback and getSeriesEpisodes', () => {
     assert.deepEqual(
       eps.map((e) => e.Id),
       ['e1', 'e2', 'e3']
+    );
+  });
+});
+
+describe('sortResumeByNewest and getHomeData', () => {
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('sorts continue watching items from newest to oldest by LastPlayedDate', () => {
+    const sorted = sortResumeByNewest([
+      { Id: 'old', UserData: { LastPlayedDate: '2026-01-01T10:00:00Z' } },
+      { Id: 'newest', UserData: { LastPlayedDate: '2026-05-10T18:30:00Z' } },
+      { Id: 'mid', UserData: { LastPlayedDate: '2026-03-15T12:00:00Z' } },
+      { Id: 'no-date', UserData: {} }
+    ]);
+    assert.deepEqual(
+      sorted.map((item) => item.Id),
+      ['newest', 'mid', 'old', 'no-date']
+    );
+  });
+
+  it('merges resume and watched items newest to oldest and fetches random featured items in getHomeData', async () => {
+    globalThis.fetch = async (url) => {
+      if (url.includes('/Items/Resume')) {
+        assert.match(url, /EnableUserData=true/);
+        assert.match(url, /SortBy=DatePlayed/);
+        assert.match(url, /SortOrder=Descending/);
+        return jsonResponse({
+          Items: [
+            { Id: 'm1', UserData: { LastPlayedDate: '2026-02-01T00:00:00Z', PlaybackPositionTicks: 100 } },
+            { Id: 'm2', UserData: { LastPlayedDate: '2026-06-01T00:00:00Z', PlaybackPositionTicks: 200 } }
+          ]
+        });
+      }
+      if (url.includes('Filters=IsPlayed')) {
+        assert.match(url, /SortBy=DatePlayed/);
+        return jsonResponse({
+          Items: [
+            { Id: 'm2', UserData: { LastPlayedDate: '2026-06-01T00:00:00Z', Played: true } },
+            { Id: 'm3', UserData: { LastPlayedDate: '2026-04-01T00:00:00Z', Played: true } },
+            { Id: 'm4', UserData: { LastPlayedDate: '2026-07-01T00:00:00Z', Played: true } }
+          ]
+        });
+      }
+      if (url.includes('SortBy=Random')) {
+        assert.match(url, /IncludeItemTypes=Movie%2CSeries/);
+        return jsonResponse({
+          Items: [
+            { Id: 'f1', Name: 'Random Movie' },
+            { Id: 'f2', Name: 'Random Show' }
+          ]
+        });
+      }
+      if (url.includes('/Items/Latest')) return jsonResponse([]);
+      return jsonResponse({ Items: [] });
+    };
+
+    const home = await getHomeData(session);
+    assert.deepEqual(
+      home.resume.map((item) => item.Id),
+      ['m4', 'm2', 'm3', 'm1']
+    );
+    assert.equal(home.resume[1].UserData.PlaybackPositionTicks, 200);
+    assert.deepEqual(
+      home.featured.map((item) => item.Id),
+      ['f1', 'f2']
     );
   });
 });

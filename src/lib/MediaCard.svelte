@@ -12,12 +12,33 @@
     variant = 'poster',
     showSeries = false,
     fluid = false,
-    playOnClick = false
+    playOnClick = false,
+    onremove = null,
+    removeLabel = 'Remove'
   } = $props();
 
+  let hovered = $state(false);
+  let hoverTimer = null;
+
+  function onCardEnter() {
+    if (hoverTimer) clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => {
+      hoverTimer = null;
+      hovered = true;
+    }, 75);
+  }
+
+  function onCardMouseLeave() {
+    if (hoverTimer) {
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
+    hovered = false;
+  }
+
   const item = $derived(withUserData(rawItem));
-  const poster = $derived(imageUrl(session, rawItem, 360, 540));
-  const landscape = $derived(thumbUrl(session, rawItem, 560));
+  const poster = $derived(imageUrl(session, rawItem, 260, 390));
+  const landscape = $derived(thumbUrl(session, rawItem, 440));
   const isContainer = $derived(
     rawItem.Type === 'Series' || rawItem.Type === 'Season' || rawItem.Type === 'BoxSet'
   );
@@ -92,21 +113,41 @@
     openDetail(rawItem);
   }
 
+  function remove(event) {
+    event.stopPropagation();
+    onremove?.(rawItem);
+  }
+
+  function onCardLeave(event) {
+    if (!event.currentTarget.contains(event.relatedTarget)) {
+      hovered = false;
+    }
+  }
+
   const circleBtn =
     'grid size-8 place-items-center rounded-md transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50';
 </script>
 
 {#if variant === 'poster'}
-  <div class={cn('group/card relative shrink-0', fluid ? 'w-full' : 'w-[142px] sm:w-[156px] lg:w-[168px]')}>
+  <div
+    class={cn(
+      'group/card relative shrink-0',
+      fluid ? 'grid-card-contain w-full' : 'card-contain w-[142px] sm:w-[156px] lg:w-[168px]'
+    )}
+    onmouseenter={onCardEnter}
+    onmouseleave={onCardMouseLeave}
+    onfocusin={() => (hovered = true)}
+    onfocusout={onCardLeave}
+  >
     <div
       role="button"
       tabindex="0"
-      class="relative w-full cursor-pointer rounded-md bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      class="relative w-full cursor-pointer overflow-hidden rounded-md border border-border bg-muted transition-colors duration-150 outline-none hover:border-primary/80 focus-visible:ring-2 focus-visible:ring-ring"
       onclick={open}
       onkeydown={(event) => keyActivate(event, open)}
       title={rawItem.Name}
     >
-      <div class="relative aspect-[2/3] w-full overflow-hidden rounded-md">
+      <div class="relative aspect-[2/3] w-full">
         {#if poster}
           <img
             src={poster}
@@ -121,45 +162,46 @@
           </div>
         {/if}
 
-        <!-- Hover overlay -->
-        <div
-          class="absolute inset-0 bg-gradient-to-t from-black/80 via-black/5 to-black/20 opacity-0 transition-opacity duration-200 group-hover/card:opacity-100"
-        ></div>
+        {#if hovered}
+          <div
+            class="animate-fade-in absolute inset-0 bg-gradient-to-t from-black/80 via-black/5 to-black/20"
+          ></div>
 
-        <div
-          class="absolute inset-x-0 bottom-0 flex translate-y-1 items-center justify-center gap-1.5 p-2.5 opacity-0 transition-all duration-200 group-hover/card:translate-y-0 group-hover/card:opacity-100"
-        >
-          <button
-            class="{circleBtn} size-9 bg-primary text-primary-foreground hover:bg-primary/90"
-            onclick={play}
-            title={isContainer ? 'Open' : 'Play'}
-            aria-label={isContainer ? 'Open' : 'Play'}
+          <div
+            class="animate-fade-in absolute inset-x-0 bottom-0 flex items-center justify-center gap-1.5 p-2.5"
           >
-            <Icon name={isContainer ? 'chevron-right' : 'play'} class="size-4" />
-          </button>
-          <button
-            class="{circleBtn} bg-secondary/90 text-secondary-foreground backdrop-blur-sm hover:bg-secondary"
-            onclick={fav}
-            title={favorite ? 'Remove from My List' : 'Add to My List'}
-            aria-label={favorite ? 'Remove from My List' : 'Add to My List'}
-          >
-            <Icon name={favorite ? 'bookmark-check' : 'bookmark'} class="size-4" />
-          </button>
-          {#if rawItem.Type !== 'Episode'}
             <button
-              class="{circleBtn} bg-secondary/90 text-secondary-foreground backdrop-blur-sm hover:bg-secondary"
-              onclick={watched}
-              title={played ? 'Mark as unwatched' : 'Mark as watched'}
-              aria-label={played ? 'Mark as unwatched' : 'Mark as watched'}
+              class="{circleBtn} size-9 bg-primary text-primary-foreground hover:bg-primary/90"
+              onclick={play}
+              title={isContainer ? 'Open' : 'Play'}
+              aria-label={isContainer ? 'Open' : 'Play'}
             >
-              <Icon name={played ? 'rotate-ccw' : 'check'} class="size-4" />
+              <Icon name={isContainer ? 'chevron-right' : 'play'} class="size-4" />
             </button>
-          {/if}
-        </div>
+            <button
+              class="{circleBtn} bg-secondary/95 text-secondary-foreground hover:bg-secondary"
+              onclick={fav}
+              title={favorite ? 'Remove from My List' : 'Add to My List'}
+              aria-label={favorite ? 'Remove from My List' : 'Add to My List'}
+            >
+              <Icon name={favorite ? 'bookmark-check' : 'bookmark'} class="size-4" />
+            </button>
+            {#if rawItem.Type !== 'Episode'}
+              <button
+                class="{circleBtn} bg-secondary/95 text-secondary-foreground hover:bg-secondary"
+                onclick={watched}
+                title={played ? 'Mark as unwatched' : 'Mark as watched'}
+                aria-label={played ? 'Mark as unwatched' : 'Mark as watched'}
+              >
+                <Icon name={played ? 'rotate-ccw' : 'check'} class="size-4" />
+              </button>
+            {/if}
+          </div>
+        {/if}
 
         {#if favorite}
           <span
-            class="absolute top-1.5 left-1.5 grid size-6 place-items-center rounded-sm border bg-background/85 backdrop-blur-sm"
+            class="absolute top-1.5 left-1.5 grid size-6 place-items-center rounded-sm border bg-background/90"
             title="In My List"
           >
             <Icon name="bookmark" class="size-3.5" />
@@ -168,7 +210,7 @@
 
         {#if played && rawItem.Type !== 'Episode'}
           <span
-            class="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-sm bg-background/85 text-primary backdrop-blur-sm"
+            class="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-sm bg-background/90 text-primary"
             title="Watched"
           >
             <Icon name="check" class="size-3.5" strokeWidth={2.4} />
@@ -181,10 +223,6 @@
           </div>
         {/if}
       </div>
-
-      <div
-        class="pointer-events-none absolute inset-0 z-20 rounded-md border border-border transition-colors duration-200 group-hover/card:border-primary/80"
-      ></div>
     </div>
 
     <div class="mt-2 min-h-[2.25rem]">
@@ -197,11 +235,20 @@
     </div>
   </div>
 {:else}
-  <div class={cn('group/card relative shrink-0', fluid ? 'w-full' : 'w-[252px] sm:w-[288px] lg:w-[316px]')}>
+  <div
+    class={cn(
+      'group/card relative shrink-0',
+      fluid ? 'grid-card-contain w-full' : 'card-contain w-[252px] sm:w-[288px] lg:w-[316px]'
+    )}
+    onmouseenter={onCardEnter}
+    onmouseleave={onCardMouseLeave}
+    onfocusin={() => (hovered = true)}
+    onfocusout={onCardLeave}
+  >
     <div
       role="button"
       tabindex="0"
-      class="relative w-full cursor-pointer rounded-md bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      class="relative w-full cursor-pointer overflow-hidden rounded-md border border-border bg-muted transition-colors duration-150 outline-none hover:border-primary/80 focus-visible:ring-2 focus-visible:ring-ring"
       onclick={() =>
         playOnClick && !isContainer ? startPlayback(session, rawItem) : openDetail(rawItem)}
       onkeydown={(event) =>
@@ -210,7 +257,7 @@
         )}
       title={rawItem.Name}
     >
-      <div class="relative aspect-video w-full overflow-hidden rounded-md">
+      <div class="relative aspect-video w-full">
         {#if landscape}
           <img
             src={landscape}
@@ -224,39 +271,49 @@
             <Icon name="film" class="size-8 text-muted-foreground/50" />
           </div>
         {/if}
-    
-        <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/15"></div>
 
-        <span
-          class="paper-disc pointer-events-none absolute top-1/2 left-1/2 grid size-11 -translate-x-1/2 -translate-y-1/2 scale-90 place-items-center rounded-full opacity-0 transition-all group-hover/card:scale-100 group-hover/card:opacity-100"
-        >
-          <Icon name="play" class="size-[18px]" />
-        </span>
+        <div class="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/15"></div>
 
-        <div
-          class="absolute top-2 right-2 flex items-center gap-1.5 opacity-0 transition-opacity group-hover/card:opacity-100"
-        >
-          <button
-            class="{circleBtn} bg-background/85 text-foreground backdrop-blur-sm hover:bg-background"
-            onclick={fav}
-            title={favorite ? 'Remove from My List' : 'Add to My List'}
-            aria-label={favorite ? 'Remove from My List' : 'Add to My List'}
+        {#if hovered}
+          <span
+            class="paper-disc animate-fade-in pointer-events-none absolute top-1/2 left-1/2 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full"
           >
-            <Icon name={favorite ? 'bookmark-check' : 'bookmark'} class="size-4" />
-          </button>
-          <button
-            class="{circleBtn} bg-background/85 text-foreground backdrop-blur-sm hover:bg-background"
-            onclick={info}
-            title="More info"
-            aria-label="More info"
-          >
-            <Icon name="info" class="size-4" />
-          </button>
-        </div>
+            <Icon name="play" class="size-[18px]" />
+          </span>
+
+          <div class="animate-fade-in absolute top-2 right-2 flex items-center gap-1.5">
+            <button
+              class="{circleBtn} bg-background/90 text-foreground hover:bg-background"
+              onclick={fav}
+              title={favorite ? 'Remove from My List' : 'Add to My List'}
+              aria-label={favorite ? 'Remove from My List' : 'Add to My List'}
+            >
+              <Icon name={favorite ? 'bookmark-check' : 'bookmark'} class="size-4" />
+            </button>
+            <button
+              class="{circleBtn} bg-background/90 text-foreground hover:bg-background"
+              onclick={info}
+              title="More info"
+              aria-label="More info"
+            >
+              <Icon name="info" class="size-4" />
+            </button>
+            {#if onremove}
+              <button
+                class="{circleBtn} bg-background/90 text-foreground hover:bg-destructive hover:text-destructive-foreground"
+                onclick={remove}
+                title={removeLabel}
+                aria-label={removeLabel}
+              >
+                <Icon name="x" class="size-4" />
+              </button>
+            {/if}
+          </div>
+        {/if}
 
         {#if played && rawItem.Type !== 'Episode'}
           <span
-            class="absolute top-2 left-2 grid size-6 place-items-center rounded-sm bg-background/85 text-primary backdrop-blur-sm"
+            class="absolute top-2 left-2 grid size-6 place-items-center rounded-sm bg-background/90 text-primary"
             title="Watched"
           >
             <Icon name="check" class="size-3.5" strokeWidth={2.4} />
@@ -265,7 +322,7 @@
 
         {#if remainingText(item)}
           <span
-            class="absolute bottom-2.5 left-2.5 rounded-sm border border-foreground/15 bg-background/85 px-1.5 py-0.5 font-mono text-[10px] font-medium backdrop-blur-sm"
+            class="absolute bottom-2.5 left-2.5 rounded-sm border border-foreground/15 bg-background/90 px-1.5 py-0.5 font-mono text-[10px] font-medium"
           >
             {remainingText(item)}
           </span>
@@ -277,10 +334,6 @@
           </div>
         {/if}
       </div>
-
-      <div
-        class="pointer-events-none absolute inset-0 z-20 rounded-md border border-border transition-colors duration-200 group-hover/card:border-primary/80"
-      ></div>
     </div>
 
     <div class="mt-2 min-h-[2.25rem]">

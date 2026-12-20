@@ -4,6 +4,10 @@ A fast, cinema-style desktop client for Jellyfin built with Tauri, Svelte, and l
 
 > Independent client — not affiliated with the Jellyfin project.
 
+![Kino Home](screenshots/kino-home-full-2026-12-20T21-52-00.png)
+
+![Kino Detail View](screenshots/kino-detail-2026-12-20T21-53-44.png)
+
 ## Features
 
 - **Direct play & hardware decoding** via embedded `libmpv` (no external player window)

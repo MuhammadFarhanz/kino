@@ -2,15 +2,17 @@
 //
 // libmpv is loaded at run time with dlopen, so the app does not need mpv
 // development headers. libmpv draws its video into the X11 app window (`wid`),
-// and our Lua OSD (assets/osc.lua) renders the player interface natively.
+// and a transparent Svelte HUD window (src-tauri/src/hud.rs) renders the player
+// interface on top, synced via Rust Tauri IPC.
+// (Previously, Lua OSD assets/osc.lua rendered the player interface natively.)
 //
 // Performance design:
 // - Event-driven property observation (`mpv_observe_property`) instead of
 //   high-frequency polling.
 // - Binary numeric property reads (`MPV_FORMAT_DOUBLE`) with zero allocations.
-// - Cached script path, GLSL shader cache, and detected GPU context.
+// - Cached GLSL shader cache and detected GPU context.
 // - Seamless in-place `loadfile` switching between episodes without tearing
-//   down the OpenGL context, audio device, or Lua VM.
+//   down the OpenGL context or audio device.
 
 use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +21,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter};
+
+use crate::hud;
 
 pub(crate) type Handle = *mut c_void;
 
@@ -75,6 +79,20 @@ const PROP_SPEED: u64 = 9;
 const PROP_HAS_NEXT: u64 = 10;
 const PROP_MEDIA_TITLE: u64 = 11;
 const PROP_DRAGGING: u64 = 12;
+const PROP_MUTE: u64 = 13;
+const PROP_SID: u64 = 14;
+const PROP_AID: u64 = 15;
+const PROP_SUB_DELAY: u64 = 16;
+const PROP_SUB_SCALE: u64 = 17;
+const PROP_BUFFERING: u64 = 18;
+const PROP_TRACK_LIST: u64 = 20;
+const PROP_VIDEO_W: u64 = 21;
+const PROP_VIDEO_H: u64 = 22;
+const PROP_VIDEO_PRIMARIES: u64 = 23;
+const PROP_HWDEC: u64 = 24;
+const PROP_HUD_SWITCH: u64 = 25;
+const PROP_HUD_VISIBLE: u64 = 26;
+const PROP_SUB_POS: u64 = 27;
 
 pub(crate) struct Api {
     pub(crate) create: unsafe extern "C" fn() -> Handle,
@@ -88,6 +106,8 @@ pub(crate) struct Api {
     pub(crate) wait_event: unsafe extern "C" fn(Handle, f64) -> *mut Event,
     pub(crate) terminate_destroy: unsafe extern "C" fn(Handle),
     pub(crate) error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+    pub(crate) free: unsafe extern "C" fn(*mut c_void),
+    pub(crate) render: Option<crate::waygl::RenderApi>,
 }
 
 // SAFETY: the pointers are only plain function addresses from libmpv.
@@ -102,11 +122,54 @@ pub struct SubtitleInput {
     pub is_default: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HudMode {
+    Svelte,
+    Lua,
+}
+
+impl HudMode {
+    pub fn from_str(raw: Option<&str>) -> Self {
+        match raw.map(str::trim) {
+            Some("lua") => Self::Lua,
+            _ => Self::Svelte,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Svelte => "svelte",
+            Self::Lua => "lua",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct LuaMetaCache {
+    title: String,
+    subtitle: String,
+    palette: String,
+    playback_mode: String,
+    has_next: bool,
+    next_title: String,
+    next_subtitle: String,
+    segments: String,
+    reduce_motion: bool,
+}
+
 struct ActivePlayer {
     handle: usize,
+    embedded: bool,
     pending_subs: Vec<SubtitleInput>,
     autoplay_next: bool,
     switching: bool,
+    has_next: bool,
+    fullscreen: bool,
+    mini: bool,
+    playback_mode: String,
+    hud_mode: HudMode,
+    lua_loaded: bool,
+    lua_meta: LuaMetaCache,
 }
 
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
@@ -134,6 +197,25 @@ const RENDER_BACKENDS: &[RenderBackend] = &[
     },
     RenderBackend {
         vo: "x11",
+        gpu_context: None,
+    },
+];
+
+const WAYLAND_RENDER_BACKENDS: &[RenderBackend] = &[
+    RenderBackend {
+        vo: "libmpv",
+        gpu_context: None,
+    },
+    RenderBackend {
+        vo: "gpu",
+        gpu_context: Some("wayland"),
+    },
+    RenderBackend {
+        vo: "gpu",
+        gpu_context: Some("auto"),
+    },
+    RenderBackend {
+        vo: "wlshm",
         gpu_context: None,
     },
 ];
@@ -328,6 +410,33 @@ unsafe fn open_library() -> Result<Api, String> {
         let Some(wait_event) = symbol(lib, "mpv_wait_event") else { continue };
         let Some(terminate_destroy) = symbol(lib, "mpv_terminate_destroy") else { continue };
         let Some(error_string) = symbol(lib, "mpv_error_string") else { continue };
+        let Some(free) = symbol(lib, "mpv_free") else { continue };
+
+        let render = match (
+            symbol(lib, "mpv_render_context_create"),
+            symbol(lib, "mpv_render_context_set_update_callback"),
+            symbol(lib, "mpv_render_context_update"),
+            symbol(lib, "mpv_render_context_render"),
+            symbol(lib, "mpv_render_context_report_swap"),
+            symbol(lib, "mpv_render_context_free"),
+        ) {
+            (
+                Some(create),
+                Some(set_update_callback),
+                Some(update),
+                Some(render),
+                Some(report_swap),
+                Some(free),
+            ) => Some(crate::waygl::RenderApi {
+                create,
+                set_update_callback,
+                update,
+                render,
+                report_swap,
+                free,
+            }),
+            _ => None,
+        };
 
         return Ok(Api {
             create,
@@ -341,6 +450,8 @@ unsafe fn open_library() -> Result<Api, String> {
             wait_event,
             terminate_destroy,
             error_string,
+            free,
+            render,
         });
     }
 
@@ -429,6 +540,98 @@ pub(crate) fn get_property_f64(api: &Api, handle: Handle, name: &CStr) -> Option
     }
 }
 
+/// Read one mpv string property (or JSON-encoded node property) and free the
+/// libmpv allocation cleanly.
+pub(crate) fn get_property_string(api: &Api, handle: Handle, name: &CStr) -> Option<String> {
+    let mut ptr: *mut c_char = std::ptr::null_mut();
+    let code = unsafe {
+        (api.get_property)(
+            handle,
+            name.as_ptr(),
+            FORMAT_STRING,
+            (&mut ptr as *mut *mut c_char).cast::<c_void>(),
+        )
+    };
+    if code != 0 || ptr.is_null() {
+        return None;
+    }
+    let out = unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() };
+    unsafe { (api.free)(ptr.cast::<c_void>()) };
+    Some(out)
+}
+
+fn parse_track_list(json: &str) -> Vec<hud::TrackInfo> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    let mut tracks = Vec::new();
+    for entry in arr {
+        if entry.get("albumart").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let kind = entry.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if kind != "sub" && kind != "audio" {
+            continue;
+        }
+        let id = entry.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+        let title = entry
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let lang = entry
+            .get("lang")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let codec = entry
+            .get("codec")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let selected = entry
+            .get("selected")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let is_default = entry
+            .get("default")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let forced = entry
+            .get("forced")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let external = entry
+            .get("external")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let channels = entry.get("demux-channel-count").and_then(|v| v.as_i64());
+        tracks.push(hud::TrackInfo {
+            id,
+            kind: kind.to_string(),
+            title,
+            lang,
+            codec,
+            selected,
+            is_default,
+            forced,
+            external,
+            channels,
+        });
+    }
+    tracks
+}
+
+fn is_hdr_primaries(primaries: &str) -> bool {
+    matches!(
+        primaries,
+        "bt.2020" | "pq" | "hlg" | "st2084" | "dolbyvision"
+    )
+}
+
 unsafe fn prop_str(prop: &EventProperty) -> Option<String> {
     if prop.format != FORMAT_STRING || prop.data.is_null() {
         return None;
@@ -469,7 +672,6 @@ const PALETTE_KEY: &str = "user-data/jf/palette";
 const HAS_NEXT_KEY: &str = "user-data/jf/has-next";
 const NEXT_TITLE_KEY: &str = "user-data/jf/next-title";
 const NEXT_SUBTITLE_KEY: &str = "user-data/jf/next-subtitle";
-const NEXT_REQ_KEY: &str = "user-data/jf/next";
 const LOADING_NEXT_KEY: &str = "user-data/jf/loading-next";
 const SEGMENTS_KEY: &str = "user-data/jf/segments";
 const SUB_SEARCH_KEY: &str = "user-data/jf/sub-search";
@@ -478,13 +680,91 @@ const MINI_KEY: &str = "user-data/jf/mini";
 const REDUCE_MOTION_KEY: &str = "user-data/jf/reduce-motion";
 const DRAGGING_KEY: &str = "user-data/jf/dragging";
 const DRAG_POS_KEY: &str = "user-data/jf/drag-pos";
+const NEXT_REQ_KEY: &str = "user-data/jf/next";
+const LUA_ENABLED_KEY: &str = "user-data/jf/lua-enabled";
+const HUD_SWITCH_KEY: &str = "user-data/jf/hud-switch";
+const HUD_VISIBLE_KEY: &str = "user-data/jf/hud-visible";
 
-/// Write one user-data value on the running player.
-pub fn set_user_data(key: &str, value: &str) -> Result<(), String> {
-    if !matches!(
+fn write_lua_meta(api: &Api, handle: Handle, meta: &LuaMetaCache, fullscreen: bool, mini: bool) {
+    let _ = set_property(api, handle, LOADING_NEXT_KEY, "0");
+    let _ = set_property(api, handle, HAS_NEXT_KEY, if meta.has_next { "1" } else { "0" });
+    let _ = set_property(api, handle, NEXT_TITLE_KEY, &meta.next_title);
+    let _ = set_property(api, handle, NEXT_SUBTITLE_KEY, &meta.next_subtitle);
+    let _ = set_property(api, handle, TITLE_KEY, &meta.title);
+    let _ = set_property(api, handle, SUBTITLE_KEY, &meta.subtitle);
+    let _ = set_property(api, handle, MODE_KEY, &meta.playback_mode);
+    let _ = set_property(api, handle, PALETTE_KEY, &meta.palette);
+    let _ = set_property(api, handle, SEGMENTS_KEY, &meta.segments);
+    let _ = set_property(
+        api,
+        handle,
+        REDUCE_MOTION_KEY,
+        if meta.reduce_motion { "1" } else { "0" },
+    );
+    let _ = set_property(api, handle, FULLSCREEN_KEY, if fullscreen { "1" } else { "0" });
+    let _ = set_property(api, handle, MINI_KEY, if mini { "1" } else { "0" });
+}
+
+/// Write one user-data value on the running player (routes to both Svelte HUD
+/// and Lua OSC when loaded).
+pub fn set_user_data(app: &AppHandle, key: &str, value: &str) -> Result<(), String> {
+    match key {
+        "sub-results" => {
+            hud::deliver_sub_results(app, value);
+        }
+        "has-next" => {
+            let has = value == "1";
+            if let Ok(mut slot) = CURRENT.lock() {
+                if let Some(active) = slot.as_mut() {
+                    active.has_next = has;
+                    active.lua_meta.has_next = has;
+                }
+            }
+            hud::update_next_meta(app, Some(has), None, None);
+        }
+        "next-title" => {
+            if let Ok(mut slot) = CURRENT.lock() {
+                if let Some(active) = slot.as_mut() {
+                    active.lua_meta.next_title = value.to_string();
+                }
+            }
+            hud::update_next_meta(app, None, Some(value.to_string()), None);
+        }
+        "next-subtitle" => {
+            if let Ok(mut slot) = CURRENT.lock() {
+                if let Some(active) = slot.as_mut() {
+                    active.lua_meta.next_subtitle = value.to_string();
+                }
+            }
+            hud::update_next_meta(app, None, None, Some(value.to_string()));
+        }
+        "theme" => {
+            hud::update_theme(app, value.to_string());
+            return Ok(());
+        }
+        "palette" => {
+            if let Ok(mut slot) = CURRENT.lock() {
+                if let Some(active) = slot.as_mut() {
+                    active.lua_meta.palette = value.to_string();
+                }
+            }
+        }
+        "reduce-motion" => {
+            if let Ok(mut slot) = CURRENT.lock() {
+                if let Some(active) = slot.as_mut() {
+                    active.lua_meta.reduce_motion = value == "1";
+                }
+            }
+        }
+        "command" => {
+            return player_command(value);
+        }
+        _ => {}
+    }
+
+    if matches!(
         key,
         "sub-results"
-            | "command"
             | "has-next"
             | "next-title"
             | "next-subtitle"
@@ -492,16 +772,16 @@ pub fn set_user_data(key: &str, value: &str) -> Result<(), String> {
             | "palette"
             | "reduce-motion"
     ) {
-        return Err(format!("Unknown player property: {key}"));
+        if let (Ok(api), Ok(slot)) = (load_api(), CURRENT.lock()) {
+            if let Some(active) = slot.as_ref() {
+                if active.lua_loaded {
+                    let full_key = format!("user-data/jf/{key}");
+                    let _ = set_property(api, active.handle as Handle, &full_key, value);
+                }
+            }
+        }
     }
-    let api = load_api()?;
-    let slot = CURRENT.lock().map_err(|_| "mpv state is broken.".to_string())?;
-    let active = slot
-        .as_ref()
-        .ok_or_else(|| "The player is not running.".to_string())?;
-    let handle = active.handle as Handle;
-    let full_key = format!("user-data/jf/{key}");
-    set_property(api, handle, &full_key, value)
+    Ok(())
 }
 
 pub(crate) fn apply_fullscreen(app: &AppHandle, wanted: Option<bool>) {
@@ -513,6 +793,7 @@ pub(crate) fn apply_fullscreen(app: &AppHandle, wanted: Option<bool>) {
             let _ = window.set_fullscreen(target);
         }
     }
+    hud::sync_geometry(app, None);
 }
 
 /// Compact always-on-top mini-player window, preserving the previous window size.
@@ -549,9 +830,62 @@ pub(crate) fn apply_mini(app: &AppHandle, wanted: bool) {
             }));
         }
     }
+    hud::sync_geometry(app, Some(wanted));
 }
 
-/// Send a command to the running player (used by MPRIS / remote control).
+/// Toggle fullscreen on `main` (embedded X11) or mpv's own window (Wayland).
+pub fn toggle_fullscreen(app: &AppHandle) -> Result<bool, String> {
+    let (target, is_embedded, handle) = {
+        let mut slot = CURRENT.lock().map_err(|_| "mpv state is broken.".to_string())?;
+        let active = slot
+            .as_mut()
+            .ok_or_else(|| "The player is not running.".to_string())?;
+        active.fullscreen = !active.fullscreen;
+        if active.embedded && active.fullscreen && active.mini {
+            active.mini = false;
+            apply_mini(app, false);
+        }
+        (active.fullscreen, active.embedded, active.handle as Handle)
+    };
+    if is_embedded {
+        apply_fullscreen(app, Some(target));
+    } else if let Ok(api) = load_api() {
+        let _ = set_property(api, handle, "fullscreen", if target { "yes" } else { "no" });
+    }
+    let mut snap = hud::get_snapshot().state;
+    snap.fullscreen = target;
+    if target {
+        snap.mini = false;
+    }
+    hud::publish_state(app, snap);
+    Ok(target)
+}
+
+/// Toggle compact always-on-top mini-player on `main` and sync the Svelte HUD.
+pub fn toggle_mini(app: &AppHandle) -> Result<bool, String> {
+    let target = {
+        let mut slot = CURRENT.lock().map_err(|_| "mpv state is broken.".to_string())?;
+        let active = slot
+            .as_mut()
+            .ok_or_else(|| "The player is not running.".to_string())?;
+        if active.fullscreen {
+            active.fullscreen = false;
+            apply_fullscreen(app, Some(false));
+        }
+        active.mini = !active.mini;
+        active.mini
+    };
+    apply_mini(app, target);
+    let mut snap = hud::get_snapshot().state;
+    snap.mini = target;
+    if target {
+        snap.fullscreen = false;
+    }
+    hud::publish_state(app, snap);
+    Ok(target)
+}
+
+/// Send a command to the running player (used by Svelte HUD / MPRIS / remote control).
 pub fn player_command(command: &str) -> Result<(), String> {
     let api = load_api()?;
     let slot = CURRENT.lock().map_err(|_| "mpv state is broken.".to_string())?;
@@ -559,6 +893,92 @@ pub fn player_command(command: &str) -> Result<(), String> {
         .as_ref()
         .ok_or_else(|| "The player is not running.".to_string())?;
     send_command(api, active.handle as Handle, command)
+}
+
+/// Set one mpv property safely (no command-string quoting hazards).
+pub fn set_player_property(app: &AppHandle, name: &str, value: &str) -> Result<(), String> {
+    let api = load_api()?;
+    let res = {
+        let slot = CURRENT.lock().map_err(|_| "mpv state is broken.".to_string())?;
+        let active = slot
+            .as_ref()
+            .ok_or_else(|| "The player is not running.".to_string())?;
+        set_property(api, active.handle as Handle, name, value)
+    };
+    if res.is_ok() && hud::is_inline() {
+        crate::waygl::queue_render(app);
+    }
+    res
+}
+
+/// Attach and select an external subtitle URL safely via `mpv_command`.
+pub fn add_subtitle(url: &str, title: &str, lang: &str) -> Result<(), String> {
+    let api = load_api()?;
+    let slot = CURRENT.lock().map_err(|_| "mpv state is broken.".to_string())?;
+    let active = slot
+        .as_ref()
+        .ok_or_else(|| "The player is not running.".to_string())?;
+    let handle = active.handle as Handle;
+    if !title.is_empty() || !lang.is_empty() {
+        send_command_args(api, handle, &["sub-add", url, "select", title, lang])
+    } else {
+        send_command_args(api, handle, &["sub-add", url, "select"])
+    }
+}
+
+/// Read live stream & engine telemetry on demand when the HUD info panel is open.
+pub fn get_telemetry() -> Result<hud::HudTelemetry, String> {
+    let api = load_api()?;
+    let slot = CURRENT.lock().map_err(|_| "mpv state is broken.".to_string())?;
+    let active = slot
+        .as_ref()
+        .ok_or_else(|| "The player is not running.".to_string())?;
+    let handle = active.handle as Handle;
+
+    let video_width = get_property_f64(api, handle, c"video-params/w").unwrap_or(0.0) as i64;
+    let video_height = get_property_f64(api, handle, c"video-params/h").unwrap_or(0.0) as i64;
+    let video_codec = get_property_string(api, handle, c"video-codec").unwrap_or_default();
+    let primaries = get_property_string(api, handle, c"video-params/primaries").unwrap_or_default();
+    let sig_peak = get_property_f64(api, handle, c"video-params/sig-peak").unwrap_or(0.0);
+    let is_hdr = is_hdr_primaries(&primaries) || sig_peak > 1.2;
+    let hwdec_current = get_property_string(api, handle, c"hwdec-current").unwrap_or_default();
+    let est_fps = get_property_f64(api, handle, c"estimated-vf-fps").unwrap_or(0.0);
+    let container_fps = get_property_f64(api, handle, c"container-fps").unwrap_or(0.0);
+    let fps = if est_fps > 0.0 && est_fps < 1000.0 {
+        est_fps
+    } else if container_fps > 0.0 && container_fps < 1000.0 {
+        container_fps
+    } else {
+        0.0
+    };
+    let audio_codec = get_property_string(api, handle, c"audio-codec").unwrap_or_default();
+    let audio_channels =
+        get_property_string(api, handle, c"audio-params/channels").unwrap_or_default();
+    let audio_sample_rate =
+        get_property_f64(api, handle, c"audio-params/samplerate").unwrap_or(0.0) as i64;
+    let cache_dur = get_property_f64(api, handle, c"demuxer-cache-duration").unwrap_or(0.0);
+    let dropped_frames = get_property_f64(api, handle, c"frame-drop-count").unwrap_or(0.0) as i64;
+    let avsync = get_property_f64(api, handle, c"avsync").unwrap_or(0.0);
+    let speed = get_property_f64(api, handle, c"speed").unwrap_or(1.0);
+    let sub_delay = get_property_f64(api, handle, c"sub-delay").unwrap_or(0.0);
+
+    Ok(hud::HudTelemetry {
+        mode: active.playback_mode.clone(),
+        video_width,
+        video_height,
+        video_codec,
+        is_hdr,
+        hwdec_current,
+        fps,
+        audio_codec,
+        audio_channels,
+        audio_sample_rate,
+        cache_dur,
+        dropped_frames,
+        avsync,
+        speed,
+        sub_delay,
+    })
 }
 
 /// Ask the player to advance to the next item.
@@ -590,6 +1010,114 @@ fn overlay_script(app: &AppHandle) -> Option<&'static str> {
     let text = path.to_string_lossy().into_owned();
     let _ = OVERLAY_SCRIPT.set(text);
     OVERLAY_SCRIPT.get().map(String::as_str)
+}
+
+/// Update whether the Svelte HUD controls are currently visible.
+/// When hidden, the mpv event loop drops to 1 Hz and skips time-pos IPC
+/// repaints; when shown again, a fresh snapshot is pushed immediately.
+pub fn set_hud_visibility(app: &AppHandle, visible: bool) {
+    let was = hud::controls_visible();
+    hud::set_controls_visible(visible);
+    if hud::is_active() {
+        hud::set_cursor_hidden(app, !visible);
+    }
+    if visible && !was {
+        if let (Ok(api), Ok(slot)) = (load_api(), CURRENT.lock()) {
+            if let Some(active) = slot.as_ref() {
+                if active.hud_mode == HudMode::Svelte {
+                    let handle = active.handle as Handle;
+                    let mut state = hud::get_snapshot().state;
+                    if let Some(pos) = get_property_f64(api, handle, c"time-pos") {
+                        state.pos = pos;
+                    }
+                    if let Some(cache) = get_property_f64(api, handle, c"demuxer-cache-duration") {
+                        state.cache_dur = cache;
+                    }
+                    state.fullscreen = active.fullscreen;
+                    state.mini = active.mini;
+                    hud::publish_state(app, state);
+                }
+            }
+        }
+    }
+}
+
+/// Switch live between the Svelte HUD overlay and the native Lua OSC HUD
+/// without restarting playback.
+pub fn set_hud_mode(app: &AppHandle, mode_raw: &str) -> Result<String, String> {
+    let requested = HudMode::from_str(Some(mode_raw));
+    let api = load_api()?;
+
+    let (target, handle, need_load_lua, lua_meta, fullscreen, mini) = {
+        let mut slot = CURRENT.lock().map_err(|_| "mpv state is broken.".to_string())?;
+        let active = slot
+            .as_mut()
+            .ok_or_else(|| "The player is not running.".to_string())?;
+        let effective = if active.embedded {
+            requested
+        } else {
+            HudMode::Lua
+        };
+        active.hud_mode = effective;
+        let need_load = effective == HudMode::Lua && !active.lua_loaded;
+        if need_load {
+            active.lua_loaded = true;
+        }
+        (
+            effective,
+            active.handle as Handle,
+            need_load,
+            active.lua_meta.clone(),
+            active.fullscreen,
+            active.mini,
+        )
+    };
+
+    match target {
+        HudMode::Lua => {
+            write_lua_meta(api, handle, &lua_meta, fullscreen, mini);
+            let _ = set_property(api, handle, HUD_SWITCH_KEY, "");
+            let _ = set_property(api, handle, LUA_ENABLED_KEY, "1");
+            let _ = set_property(api, handle, "cursor-autohide", "1200");
+            if need_load_lua {
+                if let Some(script) = overlay_script(app) {
+                    let _ = send_command_args(api, handle, &["load-script", script]);
+                }
+            }
+            hud::set_controls_visible(false);
+            hud::set_cursor_hidden(app, false);
+            hud::hide(app);
+        }
+        HudMode::Svelte => {
+            let _ = set_property(api, handle, LUA_ENABLED_KEY, "0");
+            let _ = set_property(api, handle, HUD_SWITCH_KEY, "");
+            let _ = set_property(api, handle, "cursor-autohide", "no");
+
+            let mut state = hud::get_snapshot().state;
+            if let Some(pos) = get_property_f64(api, handle, c"time-pos") {
+                state.pos = pos;
+            }
+            if let Some(dur) = get_property_f64(api, handle, c"duration") {
+                state.dur = dur;
+            }
+            if let Some(cache) = get_property_f64(api, handle, c"demuxer-cache-duration") {
+                state.cache_dur = cache;
+            }
+            state.fullscreen = fullscreen;
+            state.mini = mini;
+            hud::set_controls_visible(true);
+            hud::set_cursor_hidden(app, false);
+            hud::publish_state(app, state);
+            if let Some(json) = get_property_string(api, handle, c"track-list") {
+                hud::publish_tracks(app, parse_track_list(&json));
+            }
+            hud::show(app);
+        }
+    }
+
+    let mode_str = target.as_str().to_string();
+    let _ = app.emit_to("main", "player-hud-mode", &mode_str);
+    Ok(mode_str)
 }
 
 fn shader_cache_dir(app: &AppHandle) -> Option<String> {
@@ -654,11 +1182,15 @@ fn stop_current(api: &Api) {
 }
 
 pub struct StartOptions<'a> {
-    pub xid: u64,
+    pub xid: Option<u64>,
     pub url: &'a str,
     pub title: &'a str,
     pub subtitle: Option<&'a str>,
+    // UNUSED (Lua OSC ASS palette):
+    #[allow(dead_code)]
     pub palette: Option<&'a str>,
+    pub theme: Option<&'a str>,
+    pub backdrop: Option<&'a str>,
     pub playback_mode: Option<&'a str>,
     pub has_next: bool,
     pub next_title: Option<&'a str>,
@@ -679,32 +1211,72 @@ pub struct StartOptions<'a> {
     pub series_id: Option<&'a str>,
     pub poster_url: Option<&'a str>,
     pub reuse: bool,
+    pub hud_mode: HudMode,
 }
 
-fn apply_item_metadata(api: &Api, handle: Handle, opts: &StartOptions<'_>) {
+fn build_lua_meta(opts: &StartOptions<'_>) -> LuaMetaCache {
+    LuaMetaCache {
+        title: opts.title.to_string(),
+        subtitle: opts.subtitle.unwrap_or("").to_string(),
+        palette: opts.palette.unwrap_or("").to_string(),
+        playback_mode: opts.playback_mode.unwrap_or("Direct Play").to_string(),
+        has_next: opts.has_next,
+        next_title: opts.next_title.unwrap_or("").to_string(),
+        next_subtitle: opts.next_subtitle.unwrap_or("").to_string(),
+        segments: opts.segments.unwrap_or("").to_string(),
+        reduce_motion: opts.reduce_motion,
+    }
+}
+
+fn build_hud_meta(opts: &StartOptions<'_>) -> hud::HudMeta {
+    hud::HudMeta {
+        title: opts.title.to_string(),
+        subtitle: opts.subtitle.unwrap_or("").to_string(),
+        playback_mode: opts.playback_mode.unwrap_or("Direct Play").to_string(),
+        has_next: opts.has_next,
+        next_title: opts.next_title.unwrap_or("").to_string(),
+        next_subtitle: opts.next_subtitle.unwrap_or("").to_string(),
+        segments: hud::parse_segments(opts.segments),
+        theme: opts.theme.unwrap_or("mono").to_string(),
+        reduce_motion: opts.reduce_motion,
+        backdrop: opts.backdrop.unwrap_or("").to_string(),
+    }
+}
+
+fn apply_item_metadata(
+    app: &AppHandle,
+    api: &Api,
+    handle: Handle,
+    opts: &StartOptions<'_>,
+    sync_lua: bool,
+) {
     let _ = set_property(api, handle, NEXT_REQ_KEY, "0");
-    let _ = set_property(api, handle, LOADING_NEXT_KEY, "0");
-    let _ = set_property(api, handle, HAS_NEXT_KEY, if opts.has_next { "1" } else { "0" });
-    let _ = set_property(api, handle, NEXT_TITLE_KEY, opts.next_title.unwrap_or(""));
-    let _ = set_property(api, handle, NEXT_SUBTITLE_KEY, opts.next_subtitle.unwrap_or(""));
-    let _ = set_property(api, handle, TITLE_KEY, opts.title);
-    let _ = set_property(api, handle, SUBTITLE_KEY, opts.subtitle.unwrap_or(""));
-    let _ = set_property(
-        api,
-        handle,
-        MODE_KEY,
-        opts.playback_mode.unwrap_or("Direct Play"),
-    );
-    let _ = set_property(api, handle, PALETTE_KEY, opts.palette.unwrap_or(""));
-    let _ = set_property(api, handle, SEGMENTS_KEY, opts.segments.unwrap_or(""));
-    let _ = set_property(
-        api,
-        handle,
-        REDUCE_MOTION_KEY,
-        if opts.reduce_motion { "1" } else { "0" },
-    );
+    if sync_lua {
+        let lua_meta = build_lua_meta(opts);
+        let _ = set_property(api, handle, LOADING_NEXT_KEY, "0");
+        let _ = set_property(
+            api,
+            handle,
+            HAS_NEXT_KEY,
+            if lua_meta.has_next { "1" } else { "0" },
+        );
+        let _ = set_property(api, handle, NEXT_TITLE_KEY, &lua_meta.next_title);
+        let _ = set_property(api, handle, NEXT_SUBTITLE_KEY, &lua_meta.next_subtitle);
+        let _ = set_property(api, handle, TITLE_KEY, &lua_meta.title);
+        let _ = set_property(api, handle, SUBTITLE_KEY, &lua_meta.subtitle);
+        let _ = set_property(api, handle, MODE_KEY, &lua_meta.playback_mode);
+        let _ = set_property(api, handle, PALETTE_KEY, &lua_meta.palette);
+        let _ = set_property(api, handle, SEGMENTS_KEY, &lua_meta.segments);
+        let _ = set_property(
+            api,
+            handle,
+            REDUCE_MOTION_KEY,
+            if lua_meta.reduce_motion { "1" } else { "0" },
+        );
+    }
     let _ = set_property(api, handle, "force-media-title", opts.title);
     let _ = set_property(api, handle, "title", opts.title);
+    hud::publish_meta(app, build_hud_meta(opts));
 }
 
 fn attach_external_subtitles(api: &Api, handle: Handle, subs: &[SubtitleInput]) {
@@ -729,8 +1301,8 @@ fn attach_external_subtitles(api: &Api, handle: Handle, subs: &[SubtitleInput]) 
 }
 
 /// Try to hot-swap the active mpv instance to a new item without tearing down
-/// OpenGL, audio, or Lua. Returns `Ok(true)` if swapped in-place.
-fn try_reuse_active(api: &Api, opts: &StartOptions<'_>) -> Result<bool, String> {
+/// OpenGL or audio. Returns `Ok(true)` if swapped in-place.
+fn try_reuse_active(app: &AppHandle, api: &Api, opts: &StartOptions<'_>) -> Result<bool, String> {
     let mut slot = CURRENT.lock().map_err(|_| "mpv state is broken.".to_string())?;
     let Some(active) = slot.as_mut() else {
         return Ok(false);
@@ -738,7 +1310,11 @@ fn try_reuse_active(api: &Api, opts: &StartOptions<'_>) -> Result<bool, String> 
     let handle = active.handle as Handle;
     active.switching = true;
     active.autoplay_next = opts.autoplay_next;
+    active.has_next = opts.has_next;
+    active.playback_mode = opts.playback_mode.unwrap_or("Direct Play").to_string();
     active.pending_subs = opts.subtitles.to_vec();
+    active.lua_meta = build_lua_meta(opts);
+    let sync_lua = active.lua_loaded;
 
     // Update start offset for the new file before loadfile.
     if opts.start_seconds > 5.0 {
@@ -747,7 +1323,7 @@ fn try_reuse_active(api: &Api, opts: &StartOptions<'_>) -> Result<bool, String> 
         let _ = set_property(api, handle, "start", "none");
     }
 
-    apply_item_metadata(api, handle, opts);
+    apply_item_metadata(app, api, handle, opts, sync_lua);
 
     crate::mpris::set_item(crate::mpris::ItemSnapshot {
         id: opts.item_id.unwrap_or(opts.url).to_string(),
@@ -769,7 +1345,7 @@ fn try_reuse_active(api: &Api, opts: &StartOptions<'_>) -> Result<bool, String> 
 pub fn start(app: AppHandle, options: &StartOptions<'_>) -> Result<(), String> {
     let api = load_api()?;
 
-    if options.reuse && try_reuse_active(api, options)? {
+    if options.reuse && try_reuse_active(&app, api, options)? {
         return Ok(());
     }
 
@@ -784,8 +1360,13 @@ pub fn start(app: AppHandle, options: &StartOptions<'_>) -> Result<(), String> {
         }
     }
 
+    let backends = if options.xid.is_some() {
+        RENDER_BACKENDS
+    } else {
+        WAYLAND_RENDER_BACKENDS
+    };
     let mut last_error = String::new();
-    for &backend in RENDER_BACKENDS {
+    for &backend in backends {
         match start_with_backend(api, &app, options, backend) {
             Ok(()) => {
                 let _ = WORKING_BACKEND.set(backend);
@@ -806,10 +1387,26 @@ fn start_with_backend(
     use tauri::Manager;
 
     let app = app.clone();
-    let initial_fullscreen = app
-        .get_webview_window("main")
-        .and_then(|window| window.is_fullscreen().ok())
-        .unwrap_or(false);
+    let use_gl_area = backend.vo == "libmpv";
+    let x11_embedded = opts.xid.is_some();
+    let is_embedded = x11_embedded || use_gl_area;
+    let effective_hud_mode = if is_embedded {
+        opts.hud_mode
+    } else {
+        HudMode::Lua
+    };
+    hud::set_inline(use_gl_area);
+    let initial_fullscreen = if is_embedded {
+        app.get_webview_window("main")
+            .and_then(|window| window.is_fullscreen().ok())
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    if use_gl_area && api.render.is_none() {
+        return Err("libmpv render API is not available.".to_string());
+    }
 
     unsafe {
         let handle = (api.create)();
@@ -818,7 +1415,18 @@ fn start_with_backend(
         }
 
         let setup = (|| -> Result<(), String> {
-            set_option(api, handle, "wid", &opts.xid.to_string())?;
+            if let Some(xid) = opts.xid {
+                set_option(api, handle, "wid", &xid.to_string())?;
+                set_option(api, handle, "window-dragging", "no")?;
+                set_option(api, handle, "force-window", "yes")?;
+            } else if !use_gl_area {
+                let _ = set_option(api, handle, "border", "yes");
+                let _ = set_option(api, handle, "window-dragging", "yes");
+                let _ = set_option(api, handle, "autofit-larger", "90%x90%");
+                let _ = set_option(api, handle, "keepaspect-window", "no");
+                let _ = set_option(api, handle, "wayland-app-id", "dev.freebuff.kino");
+                set_option(api, handle, "force-window", "yes")?;
+            }
             if let Some(gpu_context) = backend.gpu_context {
                 set_option(api, handle, "gpu-context", gpu_context)?;
             }
@@ -828,15 +1436,19 @@ fn start_with_backend(
             set_option(api, handle, "idle", "yes")?;
             set_option(api, handle, "osc", "no")?;
             set_option(api, handle, "osd-bar", "no")?;
-            set_option(api, handle, "load-scripts", "yes")?;
-            if let Some(script) = overlay_script(&app) {
-                set_option(api, handle, "scripts", script)?;
+            set_option(api, handle, "osd-level", "0")?;
+            if effective_hud_mode == HudMode::Lua {
+                set_option(api, handle, "load-scripts", "yes")?;
+                if let Some(script) = overlay_script(&app) {
+                    set_option(api, handle, "scripts", script)?;
+                }
+                set_option(api, handle, "cursor-autohide", "1200")?;
+            } else {
+                set_option(api, handle, "load-scripts", "no")?;
+                set_option(api, handle, "cursor-autohide", "no")?;
             }
-            set_option(api, handle, "cursor-autohide", "1200")?;
-            set_option(api, handle, "window-dragging", "no")?;
-            set_option(api, handle, "input-default-bindings", "yes")?;
+            set_option(api, handle, "input-default-bindings", "no")?;
             set_option(api, handle, "input-vo-keyboard", "yes")?;
-            set_option(api, handle, "force-window", "yes")?;
             set_option(api, handle, "keep-open", "no")?;
             set_option(api, handle, "hr-seek", "yes")?;
             set_option(api, handle, "hr-seek-framedrop", "yes")?;
@@ -844,8 +1456,10 @@ fn start_with_backend(
 
             // Hardware decoding + renderer tuning.
             set_option(api, handle, "vo", backend.vo)?;
-            if backend.vo == "gpu" {
-                set_option(api, handle, "gpu-api", "opengl")?;
+            if backend.vo == "gpu" || backend.vo == "libmpv" {
+                if backend.vo == "gpu" {
+                    set_option(api, handle, "gpu-api", "opengl")?;
+                }
                 let _ = set_option(api, handle, "gpu-shader-cache", "yes");
                 if let Some(cache_dir) = shader_cache_dir(&app) {
                     let _ = set_option(api, handle, "gpu-shader-cache-dir", &cache_dir);
@@ -939,7 +1553,25 @@ fn start_with_backend(
             return Err(err);
         }
 
+        if use_gl_area {
+            let render_api = api
+                .render
+                .as_ref()
+                .ok_or_else(|| "libmpv render API is not available.".to_string())?;
+            if let Err(err) = crate::waygl::attach(
+                &app,
+                api,
+                render_api,
+                handle,
+                effective_hud_mode == HudMode::Svelte,
+            ) {
+                (api.terminate_destroy)(handle);
+                return Err(err);
+            }
+        }
+
         let _ = send_command(api, handle, "keybind ESC quit");
+        let start_lua = effective_hud_mode == HudMode::Lua;
         let _ = set_property(
             api,
             handle,
@@ -950,36 +1582,82 @@ fn start_with_backend(
         let _ = set_property(api, handle, COMMAND_KEY, "");
         let _ = set_property(api, handle, DRAGGING_KEY, "0");
         let _ = set_property(api, handle, DRAG_POS_KEY, "");
-        apply_item_metadata(api, handle, opts);
+        let _ = set_property(api, handle, LUA_ENABLED_KEY, if start_lua { "1" } else { "0" });
+        let _ = set_property(api, handle, HUD_SWITCH_KEY, "");
+        let _ = set_property(api, handle, HUD_VISIBLE_KEY, "1");
+        apply_item_metadata(&app, api, handle, opts, start_lua);
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.set_always_on_top(false);
         }
 
         // Register event-driven property observers so the event loop never polls.
+        // Note: `demuxer-cache-duration` is intentionally NOT observed because
+        // high-bitrate 4K remuxes fire it continuously; it is read on demand.
         observe(api, handle, PROP_FULLSCREEN, FULLSCREEN_KEY, FORMAT_STRING);
         observe(api, handle, PROP_MINI, MINI_KEY, FORMAT_STRING);
         observe(api, handle, PROP_COMMAND, COMMAND_KEY, FORMAT_STRING);
-        observe(api, handle, PROP_NEXT_REQ, NEXT_REQ_KEY, FORMAT_STRING);
         observe(api, handle, PROP_SUB_SEARCH, SUB_SEARCH_KEY, FORMAT_STRING);
+        observe(api, handle, PROP_HAS_NEXT, HAS_NEXT_KEY, FORMAT_STRING);
+        observe(api, handle, PROP_DRAGGING, DRAGGING_KEY, FORMAT_STRING);
+        observe(api, handle, PROP_HUD_SWITCH, HUD_SWITCH_KEY, FORMAT_STRING);
+        observe(api, handle, PROP_HUD_VISIBLE, HUD_VISIBLE_KEY, FORMAT_STRING);
+        observe(api, handle, PROP_NEXT_REQ, NEXT_REQ_KEY, FORMAT_STRING);
         observe(api, handle, PROP_PAUSE, "pause", FORMAT_FLAG);
         observe(api, handle, PROP_DURATION, "duration", FORMAT_DOUBLE);
         observe(api, handle, PROP_VOLUME, "volume", FORMAT_DOUBLE);
         observe(api, handle, PROP_SPEED, "speed", FORMAT_DOUBLE);
-        observe(api, handle, PROP_HAS_NEXT, HAS_NEXT_KEY, FORMAT_STRING);
         observe(api, handle, PROP_MEDIA_TITLE, "media-title", FORMAT_STRING);
-        observe(api, handle, PROP_DRAGGING, DRAGGING_KEY, FORMAT_STRING);
+        observe(api, handle, PROP_MUTE, "mute", FORMAT_FLAG);
+        observe(api, handle, PROP_SID, "sid", FORMAT_STRING);
+        observe(api, handle, PROP_AID, "aid", FORMAT_STRING);
+        observe(api, handle, PROP_SUB_DELAY, "sub-delay", FORMAT_DOUBLE);
+        observe(api, handle, PROP_SUB_SCALE, "sub-scale", FORMAT_DOUBLE);
+        observe(api, handle, PROP_SUB_POS, "sub-pos", FORMAT_DOUBLE);
+        observe(api, handle, PROP_BUFFERING, "paused-for-cache", FORMAT_FLAG);
+        observe(api, handle, PROP_TRACK_LIST, "track-list", FORMAT_STRING);
+        observe(api, handle, PROP_VIDEO_W, "video-params/w", FORMAT_DOUBLE);
+        observe(api, handle, PROP_VIDEO_H, "video-params/h", FORMAT_DOUBLE);
+        observe(api, handle, PROP_VIDEO_PRIMARIES, "video-params/primaries", FORMAT_STRING);
+        observe(api, handle, PROP_HWDEC, "hwdec-current", FORMAT_STRING);
 
         if let Err(err) = send_command_args(api, handle, &["loadfile", opts.url, "replace"]) {
+            if use_gl_area {
+                crate::waygl::teardown(&app);
+            }
             (api.terminate_destroy)(handle);
             return Err(err);
         }
 
+        let initial_sub_scale = opts.subtitle_scale.unwrap_or(1.0);
+        let initial_sub_pos = opts.subtitle_position.unwrap_or(100.0);
         *CURRENT.lock().map_err(|_| "mpv state is broken.".to_string())? = Some(ActivePlayer {
             handle: handle as usize,
+            embedded: is_embedded,
             pending_subs: opts.subtitles.to_vec(),
             autoplay_next: opts.autoplay_next,
             switching: false,
+            has_next: opts.has_next,
+            fullscreen: initial_fullscreen,
+            mini: false,
+            playback_mode: opts.playback_mode.unwrap_or("Direct Play").to_string(),
+            hud_mode: effective_hud_mode,
+            lua_loaded: start_lua,
+            lua_meta: build_lua_meta(opts),
         });
+
+        let mut initial_hud_state = hud::HudState::empty();
+        initial_hud_state.fullscreen = initial_fullscreen;
+        initial_hud_state.sub_scale = initial_sub_scale;
+        initial_hud_state.sub_pos = initial_sub_pos;
+        initial_hud_state.sid = "no".to_string();
+        hud::publish_tracks(&app, Vec::new());
+        hud::publish_state(&app, initial_hud_state.clone());
+        if !start_lua {
+            hud::set_controls_visible(true);
+            hud::show(&app);
+        } else {
+            hud::set_controls_visible(false);
+        }
 
         let send_handle = SendHandle(handle);
         let xid = opts.xid;
@@ -987,24 +1665,18 @@ fn start_with_backend(
         let item_title = opts.title.to_string();
         let item_subtitle = opts.subtitle.unwrap_or("").to_string();
         let item_art = opts.poster_url.unwrap_or("").to_string();
-        let initial_has_next = opts.has_next;
 
         thread::Builder::new()
             .name("kino-mpv-events".to_string())
             .spawn(move || {
                 let handle = send_handle.ptr();
-                let mut fullscreen: Option<bool> = Some(initial_fullscreen);
-                let mut mini = false;
-                let mut last_pos: f64 = 0.0;
-                let mut last_dur: f64 = 0.0;
-                let mut last_paused = false;
-                let mut last_volume: f64 = 100.0;
-                let mut last_speed: f64 = 1.0;
-                let mut last_has_next = initial_has_next;
+                let mut hud_state = initial_hud_state;
                 let mut last_title = item_title.clone();
                 let mut reached_eof = false;
                 let mut loaded = false;
                 let mut last_report = Instant::now();
+                let mut last_hud_push = Instant::now();
+                let mut hud_dirty = false;
                 let mut last_sub_search = String::new();
                 let mut last_command = String::new();
                 let mut drag_flag: Option<Arc<AtomicBool>> = None;
@@ -1016,30 +1688,46 @@ fn start_with_backend(
                     art: item_art,
                 });
 
+                let current_has_next = || {
+                    CURRENT
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.as_ref().map(|a| a.has_next))
+                        .unwrap_or(false)
+                };
+
+                let sync_window_flags = |state: &mut hud::HudState| {
+                    if let Ok(slot) = CURRENT.lock() {
+                        if let Some(a) = slot.as_ref() {
+                            state.fullscreen = a.fullscreen;
+                            state.mini = a.mini;
+                        }
+                    }
+                };
+
                 let push_mpris = |title: &str,
-                                  dur: f64,
-                                  pos: f64,
-                                  vol: f64,
-                                  rate: f64,
-                                  paused: bool,
+                                  state: &hud::HudState,
                                   has_next: bool,
                                   event: Option<&'static str>| {
                     crate::mpris::set_state(crate::mpris::MediaSnapshot {
                         title: title.to_string(),
-                        length: dur,
-                        position: pos,
-                        volume: vol,
-                        rate,
-                        paused,
+                        length: state.dur,
+                        position: state.pos,
+                        volume: state.volume,
+                        rate: state.speed,
+                        paused: state.paused,
                         has_next,
                         event,
                     });
                 };
 
                 loop {
-                    // Event-driven wake-up; 1s timeout keeps last_pos fresh & drives
-                    // 10-second Jellyfin progress heartbeats with minimal wake-ups.
-                    let event = (api.wait_event)(handle, 1.0);
+                    let svelte_active = hud::is_active();
+                    let svelte_visible = svelte_active && hud::controls_visible();
+                    // 1.0s sleep when Lua HUD is active or Svelte controls are hidden
+                    // (zero idle churn on 4K remuxes); 250ms only while controls are shown.
+                    let wait_secs = if svelte_visible { 0.25 } else { 1.0 };
+                    let event = (api.wait_event)(handle, wait_secs);
                     if event.is_null() {
                         break;
                     }
@@ -1047,21 +1735,50 @@ fn start_with_backend(
 
                     match ev.event_id {
                         EVENT_NONE => {
-                            if let Some(pos) = get_property_f64(api, handle, c"time-pos") {
-                                last_pos = pos;
+                            if loaded && svelte_active {
+                                if svelte_visible {
+                                    if let Some(pos) = get_property_f64(api, handle, c"time-pos") {
+                                        if (pos - hud_state.pos).abs() >= 0.05 {
+                                            hud_state.pos = pos;
+                                            hud_dirty = true;
+                                        }
+                                    }
+                                    if let Some(cache) =
+                                        get_property_f64(api, handle, c"demuxer-cache-duration")
+                                    {
+                                        if (cache - hud_state.cache_dur).abs() >= 0.5 {
+                                            hud_state.cache_dur = cache;
+                                            hud_dirty = true;
+                                        }
+                                    }
+                                } else {
+                                    // Controls hidden: only sync time-pos at 1 Hz if segments or
+                                    // Up Next might need to show a contextual action card.
+                                    let needs_time = current_has_next()
+                                        || !hud::get_snapshot().meta.segments.is_empty();
+                                    if needs_time {
+                                        if let Some(pos) =
+                                            get_property_f64(api, handle, c"time-pos")
+                                        {
+                                            if (pos - hud_state.pos).abs() >= 0.8 {
+                                                hud_state.pos = pos;
+                                                hud_dirty = true;
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         EVENT_SHUTDOWN => break,
                         EVENT_FILE_LOADED => {
                             loaded = true;
                             reached_eof = false;
-                            if let Some(pos) = get_property_f64(api, handle, c"time-pos") {
-                                last_pos = pos;
-                            } else {
-                                last_pos = 0.0;
-                            }
+                            hud_state.ready = true;
+                            hud_state.loading_next = false;
+                            hud_state.pos =
+                                get_property_f64(api, handle, c"time-pos").unwrap_or(0.0);
                             if let Some(dur) = get_property_f64(api, handle, c"duration") {
-                                last_dur = dur;
+                                hud_state.dur = dur;
                             }
 
                             // Attach external subtitles once the file is loaded so they
@@ -1079,36 +1796,36 @@ fn start_with_backend(
                             if !subs.is_empty() {
                                 attach_external_subtitles(api, handle, &subs);
                             }
-                            let _ = set_property(api, handle, LOADING_NEXT_KEY, "0");
 
-                            let _ = app.emit("player-started", ());
+                            if let Some(json) = get_property_string(api, handle, c"track-list") {
+                                hud::publish_tracks(&app, parse_track_list(&json));
+                            }
+                            sync_window_flags(&mut hud_state);
+                            hud::publish_state(&app, hud_state.clone());
+                            last_hud_push = Instant::now();
+                            hud_dirty = false;
+
+                            let _ = app.emit("player-started", is_embedded);
                             push_mpris(
                                 &last_title,
-                                last_dur,
-                                last_pos,
-                                last_volume,
-                                last_speed,
-                                last_paused,
-                                last_has_next,
+                                &hud_state,
+                                current_has_next(),
                                 Some("loaded"),
                             );
                             last_report = Instant::now();
                         }
                         EVENT_SEEK | EVENT_PLAYBACK_RESTART => {
                             if let Some(pos) = get_property_f64(api, handle, c"time-pos") {
-                                last_pos = pos;
+                                hud_state.pos = pos;
                             }
-                            if loaded && last_dur > 0.0 {
-                                push_mpris(
-                                    &last_title,
-                                    last_dur,
-                                    last_pos,
-                                    last_volume,
-                                    last_speed,
-                                    last_paused,
-                                    last_has_next,
-                                    None,
-                                );
+                            if loaded {
+                                sync_window_flags(&mut hud_state);
+                                hud::publish_state(&app, hud_state.clone());
+                                last_hud_push = Instant::now();
+                                hud_dirty = false;
+                                if hud_state.dur > 0.0 {
+                                    push_mpris(&last_title, &hud_state, current_has_next(), None);
+                                }
                             }
                         }
                         EVENT_END_FILE => {
@@ -1132,19 +1849,20 @@ fn start_with_backend(
 
                             if reason == END_FILE_EOF {
                                 reached_eof = true;
-                                if last_dur > 0.0 {
-                                    last_pos = last_dur;
+                                if hud_state.dur > 0.0 {
+                                    hud_state.pos = hud_state.dur;
                                 }
-                                let autoplay = CURRENT
+                                let (has_next, autoplay) = CURRENT
                                     .lock()
                                     .ok()
-                                    .and_then(|s| s.as_ref().map(|a| a.autoplay_next))
-                                    .unwrap_or(false);
-                                if last_has_next && autoplay {
-                                    let _ = set_property(api, handle, LOADING_NEXT_KEY, "1");
+                                    .and_then(|s| s.as_ref().map(|a| (a.has_next, a.autoplay_next)))
+                                    .unwrap_or((false, false));
+                                if has_next && autoplay {
+                                    hud_state.loading_next = true;
+                                    hud::publish_state(&app, hud_state.clone());
                                     let _ = app.emit(
                                         "player-next-requested",
-                                        (last_pos, last_dur, loaded, true),
+                                        (hud_state.pos, hud_state.dur, loaded, true),
                                     );
                                     continue;
                                 }
@@ -1163,29 +1881,126 @@ fn start_with_backend(
                                 PROP_FULLSCREEN => {
                                     if let Some(v) = prop_str(prop) {
                                         let wanted = v == "1";
-                                        if fullscreen != Some(wanted) {
-                                            fullscreen = Some(wanted);
-                                            apply_fullscreen(&app, Some(wanted));
+                                        let changed = CURRENT
+                                            .lock()
+                                            .ok()
+                                            .and_then(|mut s| {
+                                                s.as_mut().map(|a| {
+                                                    let diff = a.fullscreen != wanted;
+                                                    a.fullscreen = wanted;
+                                                    if wanted && a.mini {
+                                                        a.mini = false;
+                                                    }
+                                                    diff
+                                                })
+                                            })
+                                            .unwrap_or(false);
+                                        if changed {
+                                            if is_embedded {
+                                                apply_fullscreen(&app, Some(wanted));
+                                            } else {
+                                                let _ = set_property(
+                                                    api,
+                                                    handle,
+                                                    "fullscreen",
+                                                    if wanted { "yes" } else { "no" },
+                                                );
+                                            }
+                                            hud_state.fullscreen = wanted;
+                                            if wanted {
+                                                hud_state.mini = false;
+                                            }
+                                            hud_dirty = true;
                                         }
                                     }
                                 }
                                 PROP_MINI => {
                                     if let Some(v) = prop_str(prop) {
-                                        let wanted_mini = v == "1";
-                                        if wanted_mini != mini {
-                                            mini = wanted_mini;
-                                            apply_mini(&app, mini);
+                                        let wanted = v == "1";
+                                        let changed = CURRENT
+                                            .lock()
+                                            .ok()
+                                            .and_then(|mut s| {
+                                                s.as_mut().map(|a| {
+                                                    let diff = a.mini != wanted;
+                                                    a.mini = wanted;
+                                                    diff
+                                                })
+                                            })
+                                            .unwrap_or(false);
+                                        if changed {
+                                            if is_embedded {
+                                                apply_mini(&app, wanted);
+                                            } else {
+                                                let _ = set_property(
+                                                    api,
+                                                    handle,
+                                                    "ontop",
+                                                    if wanted { "yes" } else { "no" },
+                                                );
+                                            }
+                                            hud_state.mini = wanted;
+                                            hud_dirty = true;
                                         }
                                     }
                                 }
                                 PROP_COMMAND => {
                                     if let Some(cmd) = prop_str(prop) {
-                                        if cmd != last_command {
+                                        if !cmd.is_empty() && cmd != last_command {
                                             last_command = cmd.clone();
-                                            if !cmd.is_empty() {
-                                                let _ = send_command(api, handle, &cmd);
-                                                let _ = set_property(api, handle, COMMAND_KEY, "");
+                                            let _ = set_property(api, handle, COMMAND_KEY, "");
+                                            let _ = send_command(api, handle, &cmd);
+                                        } else if cmd.is_empty() {
+                                            last_command.clear();
+                                        }
+                                    }
+                                }
+                                PROP_SUB_SEARCH => {
+                                    if let Some(token) = prop_str(prop) {
+                                        if !token.is_empty() && token != last_sub_search {
+                                            last_sub_search = token.clone();
+                                            let _ = app.emit_to("main", "subtitle-search", token);
+                                        }
+                                    }
+                                }
+                                PROP_HAS_NEXT => {
+                                    if let Some(v) = prop_str(prop) {
+                                        let has = v == "1";
+                                        if let Ok(mut slot) = CURRENT.lock() {
+                                            if let Some(a) = slot.as_mut() {
+                                                a.has_next = has;
                                             }
+                                        }
+                                    }
+                                }
+                                PROP_DRAGGING => {
+                                    if let Some(v) = prop_str(prop) {
+                                        if v == "1" {
+                                            if let Some(prev) = drag_flag.take() {
+                                                prev.store(false, Ordering::Relaxed);
+                                            }
+                                            if let Some(xid) = xid {
+                                                let flag = Arc::new(AtomicBool::new(true));
+                                                drag_flag = Some(flag.clone());
+                                                spawn_drag_tracker(api, send_handle, xid, flag);
+                                            }
+                                        } else if let Some(prev) = drag_flag.take() {
+                                            prev.store(false, Ordering::Relaxed);
+                                        }
+                                    }
+                                }
+                                PROP_HUD_SWITCH => {
+                                    if let Some(mode) = prop_str(prop) {
+                                        if mode == "svelte" || mode == "lua" {
+                                            let _ = set_hud_mode(&app, &mode);
+                                        }
+                                    }
+                                }
+                                PROP_HUD_VISIBLE => {
+                                    if use_gl_area && !hud::is_active() {
+                                        if let Some(v) = prop_str(prop) {
+                                            let visible = v != "0";
+                                            crate::waygl::set_cursor_hidden(&app, !visible);
                                         }
                                     }
                                 }
@@ -1195,137 +2010,158 @@ fn start_with_backend(
                                             if let Some(pos) =
                                                 get_property_f64(api, handle, c"time-pos")
                                             {
-                                                last_pos = pos;
+                                                hud_state.pos = pos;
                                             }
                                             let _ = set_property(api, handle, NEXT_REQ_KEY, "0");
-                                            if last_has_next {
-                                                let _ = set_property(
-                                                    api,
-                                                    handle,
-                                                    LOADING_NEXT_KEY,
-                                                    "1",
-                                                );
+                                            if current_has_next() {
+                                                hud_state.loading_next = true;
+                                                hud::publish_state(&app, hud_state.clone());
                                                 let _ = app.emit(
                                                     "player-next-requested",
-                                                    (last_pos, last_dur, loaded, false),
+                                                    (hud_state.pos, hud_state.dur, loaded, false),
                                                 );
-                                            }
-                                        }
-                                    }
-                                }
-                                PROP_SUB_SEARCH => {
-                                    if let Some(token) = prop_str(prop) {
-                                        if token != last_sub_search {
-                                            last_sub_search = token;
-                                            if !last_sub_search.is_empty() {
-                                                let _ =
-                                                    app.emit("subtitle-search", &last_sub_search);
                                             }
                                         }
                                     }
                                 }
                                 PROP_PAUSE => {
                                     if let Some(paused) = prop_flag(prop) {
-                                        if paused != last_paused {
-                                            last_paused = paused;
+                                        if paused != hud_state.paused {
+                                            hud_state.paused = paused;
                                             if let Some(pos) =
                                                 get_property_f64(api, handle, c"time-pos")
                                             {
-                                                last_pos = pos;
+                                                hud_state.pos = pos;
                                             }
-                                            if loaded && last_dur > 0.0 {
-                                                let _ = app.emit(
-                                                    "player-progress",
-                                                    (last_pos, last_dur, last_paused),
-                                                );
-                                                push_mpris(
-                                                    &last_title,
-                                                    last_dur,
-                                                    last_pos,
-                                                    last_volume,
-                                                    last_speed,
-                                                    last_paused,
-                                                    last_has_next,
-                                                    None,
-                                                );
+                                            if loaded {
+                                                sync_window_flags(&mut hud_state);
+                                                hud::publish_state(&app, hud_state.clone());
+                                                last_hud_push = Instant::now();
+                                                hud_dirty = false;
+                                                if hud_state.dur > 0.0 {
+                                                    let _ = app.emit(
+                                                        "player-progress",
+                                                        (
+                                                            hud_state.pos,
+                                                            hud_state.dur,
+                                                            hud_state.paused,
+                                                        ),
+                                                    );
+                                                    push_mpris(
+                                                        &last_title,
+                                                        &hud_state,
+                                                        current_has_next(),
+                                                        None,
+                                                    );
+                                                }
                                             }
                                         }
                                     }
                                 }
                                 PROP_DURATION => {
                                     if let Some(dur) = prop_f64(prop) {
-                                        last_dur = dur;
+                                        hud_state.dur = dur;
+                                        hud_dirty = true;
                                     }
                                 }
                                 PROP_VOLUME => {
                                     if let Some(vol) = prop_f64(prop) {
-                                        last_volume = vol;
+                                        hud_state.volume = vol;
+                                        hud_dirty = true;
                                         if loaded {
                                             push_mpris(
                                                 &last_title,
-                                                last_dur,
-                                                last_pos,
-                                                last_volume,
-                                                last_speed,
-                                                last_paused,
-                                                last_has_next,
+                                                &hud_state,
+                                                current_has_next(),
                                                 None,
                                             );
                                         }
+                                    }
+                                }
+                                PROP_MUTE => {
+                                    if let Some(muted) = prop_flag(prop) {
+                                        hud_state.muted = muted;
+                                        hud_dirty = true;
                                     }
                                 }
                                 PROP_SPEED => {
                                     if let Some(sp) = prop_f64(prop) {
-                                        last_speed = sp;
+                                        hud_state.speed = sp;
+                                        hud_dirty = true;
                                         if loaded {
                                             push_mpris(
                                                 &last_title,
-                                                last_dur,
-                                                last_pos,
-                                                last_volume,
-                                                last_speed,
-                                                last_paused,
-                                                last_has_next,
+                                                &hud_state,
+                                                current_has_next(),
                                                 None,
                                             );
                                         }
                                     }
                                 }
-                                PROP_HAS_NEXT => {
-                                    if let Some(v) = prop_str(prop) {
-                                        last_has_next = v == "1";
-                                        if loaded {
-                                            push_mpris(
-                                                &last_title,
-                                                last_dur,
-                                                last_pos,
-                                                last_volume,
-                                                last_speed,
-                                                last_paused,
-                                                last_has_next,
-                                                None,
-                                            );
-                                        }
+                                PROP_SID => {
+                                    hud_state.sid =
+                                        prop_str(prop).unwrap_or_else(|| "no".to_string());
+                                    hud_dirty = true;
+                                }
+                                PROP_AID => {
+                                    hud_state.aid = prop_str(prop).unwrap_or_default();
+                                    hud_dirty = true;
+                                }
+                                PROP_SUB_DELAY => {
+                                    if let Some(v) = prop_f64(prop) {
+                                        hud_state.sub_delay = v;
+                                        hud_dirty = true;
                                     }
+                                }
+                                PROP_SUB_SCALE => {
+                                    if let Some(v) = prop_f64(prop) {
+                                        hud_state.sub_scale = v;
+                                        hud_dirty = true;
+                                    }
+                                }
+                                PROP_SUB_POS => {
+                                    if let Some(v) = prop_f64(prop) {
+                                        hud_state.sub_pos = v;
+                                        hud_dirty = true;
+                                    }
+                                }
+                                PROP_BUFFERING => {
+                                    if let Some(b) = prop_flag(prop) {
+                                        hud_state.buffering = b;
+                                        hud_dirty = true;
+                                    }
+                                }
+                                PROP_TRACK_LIST => {
+                                    if let Some(json) = prop_str(prop) {
+                                        hud::publish_tracks(&app, parse_track_list(&json));
+                                    }
+                                }
+                                PROP_VIDEO_W => {
+                                    if let Some(w) = prop_f64(prop) {
+                                        hud_state.video_width = w as i64;
+                                        hud_dirty = true;
+                                    }
+                                }
+                                PROP_VIDEO_H => {
+                                    if let Some(h) = prop_f64(prop) {
+                                        hud_state.video_height = h as i64;
+                                        hud_dirty = true;
+                                    }
+                                }
+                                PROP_VIDEO_PRIMARIES => {
+                                    if let Some(p) = prop_str(prop) {
+                                        hud_state.is_hdr = is_hdr_primaries(&p);
+                                        hud_dirty = true;
+                                    }
+                                }
+                                PROP_HWDEC => {
+                                    hud_state.hwdec_current = prop_str(prop).unwrap_or_default();
+                                    hud_dirty = true;
                                 }
                                 PROP_MEDIA_TITLE => {
                                     if let Some(title) = prop_str(prop) {
                                         if !title.is_empty() {
                                             last_title = title;
-                                        }
-                                    }
-                                }
-                                PROP_DRAGGING => {
-                                    if let Some(v) = prop_str(prop) {
-                                        let want = v == "1";
-                                        if want {
-                                            if drag_flag.is_none() {
-                                                let flag = Arc::new(AtomicBool::new(true));
-                                                drag_flag = Some(flag.clone());
-                                                spawn_drag_tracker(api, send_handle, xid, flag);
-                                            }
-                                        } else if let Some(flag) = drag_flag.take() {
-                                            flag.store(false, Ordering::Relaxed);
                                         }
                                     }
                                 }
@@ -1335,42 +2171,64 @@ fn start_with_backend(
                         _ => {}
                     }
 
-                    if loaded && last_report.elapsed() >= Duration::from_secs(10) && last_dur > 0.0
+                    if hud_dirty
+                        && hud::is_active()
+                        && last_hud_push.elapsed() >= Duration::from_millis(250)
+                    {
+                        sync_window_flags(&mut hud_state);
+                        hud::publish_state(&app, hud_state.clone());
+                        last_hud_push = Instant::now();
+                        hud_dirty = false;
+                    }
+
+                    if loaded
+                        && last_report.elapsed() >= Duration::from_secs(10)
+                        && hud_state.dur > 0.0
                     {
                         if let Some(pos) = get_property_f64(api, handle, c"time-pos") {
-                            last_pos = pos;
+                            hud_state.pos = pos;
                         }
                         last_report = Instant::now();
-                        let _ = app.emit("player-progress", (last_pos, last_dur, last_paused));
-                        push_mpris(
-                            &last_title,
-                            last_dur,
-                            last_pos,
-                            last_volume,
-                            last_speed,
-                            last_paused,
-                            last_has_next,
-                            None,
+                        let _ = app.emit(
+                            "player-progress",
+                            (hud_state.pos, hud_state.dur, hud_state.paused),
                         );
+                        push_mpris(&last_title, &hud_state, current_has_next(), None);
                     }
                 }
 
-                if reached_eof && last_dur > 0.0 {
-                    last_pos = last_dur;
+                if let Some(prev) = drag_flag.take() {
+                    prev.store(false, Ordering::Relaxed);
+                }
+                if reached_eof && hud_state.dur > 0.0 {
+                    hud_state.pos = hud_state.dur;
                 }
 
-                if let Some(flag) = drag_flag.take() {
-                    flag.store(false, Ordering::Relaxed);
-                }
+                let was_mini = CURRENT
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.as_ref().map(|a| a.mini))
+                    .unwrap_or(false);
 
                 crate::mpris::stopped();
-                if mini {
+                hud::hide(&app);
+                if was_mini {
                     apply_mini(&app, false);
                 }
 
+                if use_gl_area {
+                    crate::waygl::teardown(&app);
+                }
                 destroy_handle(api, handle);
-                apply_fullscreen(&app, Some(initial_fullscreen));
-                let _ = app.emit("player-closed", (last_pos, last_dur, false, loaded));
+                if is_embedded {
+                    apply_fullscreen(&app, Some(initial_fullscreen));
+                } else if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_focus();
+                }
+                let _ = app.emit(
+                    "player-closed",
+                    (hud_state.pos, hud_state.dur, false, loaded),
+                );
             })
             .map_err(|err| format!("Could not start player thread: {err}"))?;
     }

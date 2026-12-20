@@ -144,7 +144,8 @@ export function getItems(
     searchTerm = '',
     fields = DEFAULT_FIELDS,
     imageTypes = 'Primary,Backdrop,Logo',
-    personIds = ''
+    personIds = '',
+    minCommunityRating = null
   } = {}
 ) {
   const params = new URLSearchParams({
@@ -164,6 +165,7 @@ export function getItems(
   if (filters) params.set('Filters', filters);
   if (searchTerm) params.set('SearchTerm', searchTerm);
   if (personIds) params.set('PersonIds', personIds);
+  if (minCommunityRating != null) params.set('MinCommunityRating', String(minCommunityRating));
   return request(session, `/Users/${session.userId}/Items?${params}`);
 }
 
@@ -171,11 +173,12 @@ export function getItem(session, itemId) {
   return request(session, `/Users/${session.userId}/Items/${itemId}`);
 }
 
-export function getResumeItems(session, limit = 16) {
+export function getResumeItems(session, limit = 30) {
   const params = new URLSearchParams({
     Limit: String(limit),
     Recursive: 'true',
     MediaTypes: 'Video',
+    EnableUserData: 'true',
     ImageTypeLimit: '1',
     EnableImageTypes: 'Primary,Backdrop,Logo',
     Fields: 'PrimaryImageAspectRatio,Overview,SeriesInfo,Genres',
@@ -183,6 +186,32 @@ export function getResumeItems(session, limit = 16) {
     SortOrder: 'Descending'
   });
   return request(session, `/Users/${session.userId}/Items/Resume?${params}`);
+}
+
+export function getPlayedItems(session, limit = 30) {
+  const params = new URLSearchParams({
+    Limit: String(limit),
+    Recursive: 'true',
+    IncludeItemTypes: 'Movie,Episode',
+    Filters: 'IsPlayed',
+    EnableUserData: 'true',
+    ImageTypeLimit: '1',
+    EnableImageTypes: 'Primary,Backdrop,Logo',
+    Fields: 'PrimaryImageAspectRatio,Overview,SeriesInfo,Genres',
+    SortBy: 'DatePlayed',
+    SortOrder: 'Descending'
+  });
+  return request(session, `/Users/${session.userId}/Items?${params}`);
+}
+
+export function getRandomFeatured(session, limit = 20) {
+  return getItems(session, '', {
+    includeItemTypes: 'Movie,Series',
+    recursive: true,
+    sortBy: 'Random',
+    sortOrder: 'Descending',
+    limit
+  });
 }
 
 export function getNextUp(session, limit = 16) {
@@ -285,19 +314,52 @@ export function getFilters(session, parentId = '', includeItemTypes = 'Movie,Ser
   return request(session, `/Items/Filters?${params}`);
 }
 
+export function sortResumeByNewest(items) {
+  if (!Array.isArray(items) || items.length <= 1) return Array.isArray(items) ? items : [];
+  return items
+    .map((item, index) => ({
+      item,
+      index,
+      playedAt: Date.parse(item?.UserData?.LastPlayedDate ?? '') || 0
+    }))
+    .sort((a, b) => b.playedAt - a.playedAt || a.index - b.index)
+    .map((entry) => entry.item);
+}
+
+export function mergeContinueWatching(resumeItems, playedItems) {
+  const seen = new Set();
+  const combined = [];
+  for (const list of [resumeItems, playedItems]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item?.Id || seen.has(item.Id)) continue;
+      seen.add(item.Id);
+      combined.push(item);
+    }
+  }
+  return sortResumeByNewest(combined);
+}
+
 export async function getHomeData(session) {
-  const [resumeRes, nextUpRes, latestRes, countsRes] = await Promise.allSettled([
-    getResumeItems(session),
-    getNextUp(session),
-    getLatestItems(session),
-    getItemCounts(session)
-  ]);
+  const [resumeRes, playedRes, nextUpRes, latestRes, featuredRes, countsRes] =
+    await Promise.allSettled([
+      getResumeItems(session),
+      getPlayedItems(session),
+      getNextUp(session),
+      getLatestItems(session),
+      getRandomFeatured(session),
+      getItemCounts(session)
+    ]);
+
+  const resumeItems = resumeRes.status === 'fulfilled' ? (resumeRes.value?.Items ?? []) : [];
+  const playedItems = playedRes.status === 'fulfilled' ? (playedRes.value?.Items ?? []) : [];
 
   return {
-    resume: resumeRes.status === 'fulfilled' ? (resumeRes.value?.Items ?? []) : [],
+    resume: mergeContinueWatching(resumeItems, playedItems),
     nextUp: nextUpRes.status === 'fulfilled' ? (nextUpRes.value?.Items ?? []) : [],
     latest:
       latestRes.status === 'fulfilled' && Array.isArray(latestRes.value) ? latestRes.value : [],
+    featured: featuredRes.status === 'fulfilled' ? (featuredRes.value?.Items ?? []) : [],
     counts: countsRes.status === 'fulfilled' ? countsRes.value : null
   };
 }
@@ -306,28 +368,32 @@ export async function getHomeData(session) {
 // missing library or an older server never takes the whole home page down.
 export async function getHomeExtraRows(session) {
   const common = { recursive: true, fields: DEFAULT_FIELDS };
+  const TOP_RATED_MIN = 7.8;
+  const TOP_RATED_LIMIT = 60;
   const tasks = [
     getItems(session, '', {
       ...common,
       includeItemTypes: 'Movie',
       sortBy: 'CommunityRating',
       sortOrder: 'Descending',
-      limit: 10
+      minCommunityRating: TOP_RATED_MIN,
+      limit: TOP_RATED_LIMIT
     }).then((data) => ({
       id: 'top-movies',
       title: 'Top Rated Movies',
-      items: data?.Items ?? []
+      items: (data?.Items ?? []).filter((item) => (item.CommunityRating ?? 0) >= TOP_RATED_MIN)
     })),
     getItems(session, '', {
       ...common,
       includeItemTypes: 'Series',
       sortBy: 'CommunityRating',
       sortOrder: 'Descending',
-      limit: 10
+      minCommunityRating: TOP_RATED_MIN,
+      limit: TOP_RATED_LIMIT
     }).then((data) => ({
       id: 'top-series',
       title: 'Top Rated Shows',
-      items: data?.Items ?? []
+      items: (data?.Items ?? []).filter((item) => (item.CommunityRating ?? 0) >= TOP_RATED_MIN)
     })),
     getItems(session, '', {
       ...common,
@@ -383,6 +449,15 @@ export function setPlayed(session, itemId, played) {
   return request(session, `/Users/${session.userId}/PlayedItems/${itemId}`, {
     method: played ? 'POST' : 'DELETE'
   });
+}
+
+// Reset playback position and watched state so an item is cleared from Continue Watching.
+export async function clearItemProgress(session, item) {
+  if (!item?.Id) return;
+  if (!item.UserData?.Played && (item.UserData?.PlaybackPositionTicks ?? 0) > 0) {
+    await setPlayed(session, item.Id, true);
+  }
+  await setPlayed(session, item.Id, false);
 }
 
 // The server makes a small image, so the app holds little memory.

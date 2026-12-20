@@ -39,11 +39,8 @@
 <main class="relative grid min-h-screen place-items-center overflow-y-auto bg-background px-4 py-10">
   <div class="w-full max-w-sm">
     <div class="mb-8 flex flex-col items-center text-center">
-      <div class="grid size-12 place-items-center rounded-md border-2 border-primary bg-background text-primary">
-        <Icon name="play" class="size-5" />
-      </div>
-      <h1 class="mt-5 font-display text-3xl">Kino</h1>
-      <p class="mt-1.5 text-sm text-muted-foreground">
+      <h1 class="font-display text-4xl tracking-wider">Kino</h1>
+      <p class="mt-2 text-sm text-muted-foreground">
         Sign in to your Jellyfin server to browse and watch your library.
       </p>
     </div>

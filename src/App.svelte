@@ -3,13 +3,15 @@
   import Shell from './lib/Shell.svelte';
   import Icon from './lib/Icon.svelte';
   import PlayerOverlay from './lib/PlayerOverlay.svelte';
+  import PlayerHud from './lib/PlayerHud.svelte';
   import { loadSession, saveSession, clearSession } from './lib/session.js';
   import { ui, dismissToast } from './lib/state.svelte.js';
   import { player } from './lib/playback.svelte.js';
+  import { DEFAULT_THEME } from './lib/themes.js';
 
   let session = $state(loadSession());
 
-  const playing = $derived(player.starting || player.embedded);
+  const hideShell = $derived(player.starting || (player.embedded && !player.standalone));
 
   function handleLogin(next) {
     session = next;
@@ -22,21 +24,23 @@
   }
 
   $effect(() => {
-    document.documentElement.dataset.theme = ui.prefs.theme ?? 'lime';
+    document.documentElement.dataset.theme = ui.prefs.theme ?? DEFAULT_THEME;
   });
 </script>
 
 {#if session}
-  <div class:hidden={playing}>
+  <div class:hidden={hideShell}>
     <Shell {session} onlogout={handleLogout} />
   </div>
 {:else}
   <Login onlogin={handleLogin} />
 {/if}
 
-{#if playing}
+{#if player.starting}
   <PlayerOverlay />
 {/if}
+
+<PlayerHud inline={true} />
 
 <!-- Toasts -->
 <div

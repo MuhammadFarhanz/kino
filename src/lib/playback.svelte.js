@@ -7,7 +7,7 @@ import {
   reportPlaybackProgress,
   reportPlaybackStopped
 } from './api.js';
-import { ui, notify, recordProgress } from './state.svelte.js';
+import { ui, notify, recordProgress, savePrefs, unhideNextUpSeries } from './state.svelte.js';
 import { episodeCode } from './format.js';
 import { themeById, paletteString } from './themes.js';
 import { searchSubtitles } from './subtitles.js';
@@ -15,6 +15,7 @@ import { searchSubtitles } from './subtitles.js';
 export const player = $state({
   starting: false,
   embedded: false,
+  standalone: false,
   item: null,
   backdrop: null
 });
@@ -69,11 +70,14 @@ function finalizePlayback(current, posSec, durSec, started) {
   if (!current || !started) return { completed: false };
   const positionTicks = Math.max(0, Math.floor((posSec ?? 0) * 10_000_000));
   const completed = durSec > 0 && posSec / durSec >= 0.9;
-  reportPlaybackStopped(session, { ...current, positionTicks });
   recordProgress(current.itemId, {
     positionTicks,
     completed,
-    wasPlayed: current.wasPlayed
+    wasPlayed: current.wasPlayed,
+    refresh: false
+  });
+  Promise.resolve(reportPlaybackStopped(session, { ...current, positionTicks })).finally(() => {
+    ui.refresh++;
   });
   return { completed };
 }
@@ -96,9 +100,10 @@ export async function initPlayback(nextSession) {
   session = nextSession;
   if (!isTauri) return () => {};
 
-  const offStarted = await listen('player-started', () => {
+  const offStarted = await listen('player-started', (event) => {
     player.starting = false;
     player.embedded = true;
+    player.standalone = event.payload === false;
   });
 
   const offProgress = await listen('player-progress', (event) => {
@@ -130,6 +135,7 @@ export async function initPlayback(nextSession) {
     const current = activePlayback;
     activePlayback = null;
     player.embedded = false;
+    player.standalone = false;
     player.starting = false;
     player.item = null;
     player.backdrop = null;
@@ -176,12 +182,22 @@ export async function initPlayback(nextSession) {
     }
   });
 
+  // Keep preference in sync when user switches between Svelte HUD and Lua HUD inside the player.
+  const offHudMode = await listen('player-hud-mode', (event) => {
+    const mode = event.payload === 'lua' ? 'lua' : 'svelte';
+    if (ui.prefs.hudMode !== mode) {
+      ui.prefs.hudMode = mode;
+      savePrefs();
+    }
+  });
+
   return () => {
     offStarted?.();
     offProgress?.();
     offNextRequested?.();
     offClosed?.();
     offSubtitleSearch?.();
+    offHudMode?.();
     session = null;
   };
 }
@@ -196,6 +212,7 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
 
   const my = ++startSeq;
   const item = rawItem;
+  unhideNextUpSeries(s.userId, item.SeriesId || item.Id);
   if (!reuse) {
     player.starting = true;
     player.backdrop = backdropUrl(s, item, 1400);
@@ -235,6 +252,8 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
     const playbackMode = playback.method === 'ServerTranscode' ? 'Server Transcode' : 'Direct Play';
 
     const palette = paletteString(themeById(ui.prefs.theme));
+    const theme = ui.prefs.theme ?? 'mono';
+    const hudMode = ui.prefs.hudMode === 'lua' ? 'lua' : 'svelte';
     const closeMark = closeSeq;
     const poster = item.SeriesId
       ? `${s.server}/Items/${item.SeriesId}/Images/Primary?maxWidth=256&quality=80`
@@ -245,6 +264,8 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
       title: item.Name ?? 'Kino',
       subtitle: playbackSubtitle(item) || null,
       palette,
+      theme,
+      backdrop: player.backdrop || null,
       playbackMode,
       hasNext: Boolean(nextItem),
       nextTitle: nextMeta.title,
@@ -262,7 +283,8 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
       itemId: item.Id,
       seriesId: item.SeriesId || null,
       posterUrl: poster,
-      reuse
+      reuse,
+      hudMode
     });
 
     if (my !== startSeq) {
@@ -312,6 +334,7 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
     activePlayback = null;
     player.starting = false;
     player.embedded = false;
+    player.standalone = false;
     player.item = null;
     player.backdrop = null;
     notify(`Could not play: ${err?.message ?? err}`, 'error');
@@ -325,6 +348,7 @@ export async function stopPlayback() {
     activePlayback = null;
     player.starting = false;
     player.embedded = false;
+    player.standalone = false;
     player.item = null;
     player.backdrop = null;
   }
@@ -336,6 +360,7 @@ export async function stopPlayback() {
   if (!activePlayback) {
     player.starting = false;
     player.embedded = false;
+    player.standalone = false;
     player.item = null;
     player.backdrop = null;
   }

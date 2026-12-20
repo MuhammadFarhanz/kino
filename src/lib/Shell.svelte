@@ -8,13 +8,16 @@
     navigate,
     back,
     closeDetail,
+    notify,
     requestSearchFocus
   } from './state.svelte.js';
+  import { invoke, isTauri } from './tauri.js';
   import { player, initPlayback, startPlayback, stopPlayback } from './playback.svelte.js';
   import { startSocket, stopSocket, playerCommand, playstateToCommand } from './socket.js';
   import Sidebar from './Sidebar.svelte';
   import TopBar from './TopBar.svelte';
   import Icon from './Icon.svelte';
+  import Input from './ui/Input.svelte';
   import Home from './Home.svelte';
   import Browse from './Browse.svelte';
   import Search from './Search.svelte';
@@ -26,6 +29,98 @@
   let { session, onlogout } = $props();
 
   let mainEl = $state(null);
+  let quickSearchOpen = $state(false);
+  let quickSearchDraft = $state('');
+  let quickSearchInput = $state(null);
+  let quickSearchTimer = null;
+
+  const isSidebarLayout = $derived((ui.prefs.navLayout ?? 'sidebar') !== 'navbar');
+
+  function clearQuickSearchTimer() {
+    if (quickSearchTimer) {
+      clearTimeout(quickSearchTimer);
+      quickSearchTimer = null;
+    }
+  }
+
+  function closeQuickSearch() {
+    clearQuickSearchTimer();
+    quickSearchOpen = false;
+    quickSearchDraft = '';
+  }
+
+  function openQuickSearch() {
+    quickSearchOpen = true;
+    requestAnimationFrame(() => {
+      quickSearchInput?.focus();
+      quickSearchInput?.select();
+    });
+  }
+
+  function commitQuickSearch(value) {
+    clearQuickSearchTimer();
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    quickSearchOpen = false;
+    quickSearchDraft = '';
+    navigate({ name: 'search', q: trimmed });
+  }
+
+  function onQuickSearchInput(event) {
+    const value = event.currentTarget.value;
+    quickSearchDraft = value;
+    clearQuickSearchTimer();
+    if (value.trim()) {
+      quickSearchTimer = setTimeout(() => {
+        quickSearchTimer = null;
+        if (ui.route.name !== 'search' && quickSearchDraft.trim()) {
+          commitQuickSearch(quickSearchDraft);
+        }
+      }, 500);
+    }
+  }
+
+  function onQuickSearchKeydown(event) {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      commitQuickSearch(quickSearchDraft);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      if (quickSearchDraft) {
+        clearQuickSearchTimer();
+        quickSearchDraft = '';
+        quickSearchInput?.focus();
+      } else {
+        closeQuickSearch();
+        quickSearchInput?.blur();
+      }
+    }
+  }
+
+  function onQuickSearchBlur() {
+    if (!quickSearchDraft.trim()) {
+      closeQuickSearch();
+    }
+  }
+
+  let lastFocusSearchTick = ui.focusSearchTick;
+  $effect(() => {
+    const tick = ui.focusSearchTick;
+    if (tick === lastFocusSearchTick) return;
+    lastFocusSearchTick = tick;
+    if (isSidebarLayout && ui.route.name !== 'search' && window.innerWidth >= 768) {
+      openQuickSearch();
+    }
+  });
+
+  $effect(() => {
+    const routeKey = `${ui.route.name}:${ui.route.id ?? ''}`;
+    void routeKey;
+    void isSidebarLayout;
+    closeQuickSearch();
+  });
 
   let refreshTimer = null;
   function scheduleRefresh() {
@@ -33,17 +128,15 @@
     refreshTimer = setTimeout(() => {
       refreshTimer = null;
       ui.refresh++;
-    }, 1500);
+    }, 2000);
   }
 
   // Live server messages: refresh the interface on library changes, and drive
   // the player on remote-control commands aimed at this device.
   function onSocketMessage(type, data) {
     switch (type) {
-      case 'Sessions':
       case 'UserDataChanged':
       case 'LibraryChanged':
-      case 'RefreshProgress':
         scheduleRefresh();
         break;
       case 'Play':
@@ -176,7 +269,69 @@
     return true;
   }
 
+  let takingScreenshot = false;
+
+  async function takeScreenshot() {
+    if (!isTauri || takingScreenshot) return;
+    takingScreenshot = true;
+    const isFullHome = ui.route.name === 'home' && !ui.detail;
+    const scroller = document.getElementById('main-scroll');
+    const shellRoot = scroller?.closest('.h-screen');
+    const prevScrollTop = scroller?.scrollTop ?? 0;
+
+    const saved = [];
+    const setStyle = (el, prop, val) => {
+      if (!el) return;
+      saved.push([el, prop, el.style[prop]]);
+      el.style[prop] = val;
+    };
+
+    try {
+      if (isFullHome && scroller) {
+        // Force lazy images eager so full-page snapshot captures all rows.
+        for (const img of scroller.querySelectorAll('img')) {
+          img.loading = 'eager';
+        }
+        const h = `${scroller.scrollHeight}px`;
+        setStyle(document.documentElement, 'height', h);
+        setStyle(document.body, 'height', h);
+        setStyle(shellRoot, 'height', h);
+        setStyle(shellRoot, 'overflow', 'visible');
+        setStyle(scroller, 'height', h);
+        setStyle(scroller, 'overflow', 'visible');
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        await new Promise((r) => setTimeout(r, 200));
+      }
+
+      const routeTag = ui.detail ? 'detail' : ui.route.name || 'page';
+      const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const filename = `kino-${routeTag}${isFullHome ? '-full' : ''}-${ts}.png`;
+      const path = await invoke('capture_screenshot', { filename, fullPage: isFullHome });
+      notify(`Saved screenshot: ${path.split('/').slice(-2).join('/')}`, 'success');
+    } catch (err) {
+      notify(`Screenshot failed: ${err?.message ?? err}`, 'error');
+    } finally {
+      for (let i = saved.length - 1; i >= 0; i--) {
+        const [el, prop, val] = saved[i];
+        el.style[prop] = val;
+      }
+      if (scroller) scroller.scrollTop = prevScrollTop;
+      takingScreenshot = false;
+    }
+  }
+
   function onKey(event) {
+    if (
+      !player.embedded &&
+      !player.starting &&
+      (event.ctrlKey || event.metaKey) &&
+      event.shiftKey &&
+      event.key.toLowerCase() === 's'
+    ) {
+      event.preventDefault();
+      takeScreenshot();
+      return;
+    }
     const target = event.target;
     const typing =
       target instanceof HTMLElement &&
@@ -186,13 +341,17 @@
         target.isContentEditable);
 
     if (event.key === 'Escape') {
+      if (event.defaultPrevented) return;
       if (ui.detail) {
         closeDetail();
         event.preventDefault();
         return;
       }
-      if (player.embedded || player.starting) {
+      if (player.starting && !player.embedded) {
         stopPlayback();
+        return;
+      }
+      if (player.embedded) {
         return;
       }
       if (ui.sidebarOpen) {
@@ -230,11 +389,12 @@
 
     if (
       !ui.detail &&
+      !player.embedded &&
+      !player.starting &&
       ((event.key === '/' && !typing) ||
         ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k'))
     ) {
       event.preventDefault();
-      if (ui.route.name !== 'search') navigate({ name: 'search', q: '' });
       requestSearchFocus();
     }
   }
@@ -257,6 +417,7 @@
       cleanupPlayback();
       stopSocket();
       if (refreshTimer) clearTimeout(refreshTimer);
+      clearQuickSearchTimer();
     };
   });
 
@@ -275,7 +436,7 @@
 >
   {#if ui.sidebarOpen}
     <button
-      class="fixed inset-0 z-30 bg-black/60 backdrop-blur-[2px] md:hidden"
+      class="fixed inset-0 z-30 bg-black/65 md:hidden"
       onclick={() => (ui.sidebarOpen = false)}
       aria-label="Close navigation"
     ></button>
@@ -287,25 +448,67 @@
     <TopBar
       {session}
       {onlogout}
-      overlay={ui.route.name === 'home'}
-      mobileOnly={(ui.prefs.navLayout ?? 'sidebar') !== 'navbar'}
+      overlay={ui.route.name === 'home' && isSidebarLayout}
+      mobileOnly={isSidebarLayout}
     />
 
-    {#if (ui.prefs.navLayout ?? 'sidebar') !== 'navbar' && ui.route.name !== 'search'}
-      <button
-        type="button"
-        onclick={() => {
-          navigate({ name: 'search', q: '' });
-          setTimeout(requestSearchFocus, 30);
-        }}
-        title="Search (/)"
-        aria-label="Search library"
-        class="absolute top-3.5 right-5 z-30 hidden size-9 items-center justify-center rounded-md border backdrop-blur-md transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 md:inline-flex {ui.route.name === 'home'
-          ? 'border-white/15 bg-black/40 text-white/85 hover:bg-white/15 hover:text-white'
-          : 'border-border/80 bg-card/85 text-muted-foreground hover:border-input hover:bg-accent hover:text-foreground'}"
-      >
-        <Icon name="search" class="size-4" />
-      </button>
+    {#if isSidebarLayout && ui.route.name !== 'search'}
+      <div class="absolute top-3.5 right-5 z-30 hidden items-center md:flex">
+        {#if quickSearchOpen}
+          <div class="relative flex w-60 items-center lg:w-72">
+            <Icon
+              name="search"
+              class="pointer-events-none absolute top-1/2 left-2.5 z-10 size-3.5 -translate-y-1/2 {ui.route.name === 'home'
+                ? 'text-white/60'
+                : 'text-muted-foreground'}"
+            />
+            <Input
+              bind:ref={quickSearchInput}
+              value={quickSearchDraft}
+              oninput={onQuickSearchInput}
+              onkeydown={onQuickSearchKeydown}
+              onblur={onQuickSearchBlur}
+              type="text"
+              placeholder="Search library…"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="Search your library"
+              class="h-9 pr-8 pl-8 text-xs md:text-xs {ui.route.name === 'home'
+                ? 'border-white/20 bg-black/75 text-white placeholder:text-white/50 focus-visible:border-white/35 focus-visible:ring-white/15'
+                : 'border-border/80 bg-card/95 shadow-sm focus-visible:border-ring/50 focus-visible:ring-ring/25'}"
+            />
+            {#if quickSearchDraft}
+              <button
+                type="button"
+                class="absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center rounded-sm transition-colors {ui.route.name === 'home'
+                  ? 'text-white/70 hover:bg-white/10 hover:text-white'
+                  : 'text-muted-foreground hover:bg-accent hover:text-foreground'}"
+                onmousedown={(e) => e.preventDefault()}
+                onclick={() => {
+                  clearQuickSearchTimer();
+                  quickSearchDraft = '';
+                  quickSearchInput?.focus();
+                }}
+                aria-label="Clear search"
+              >
+                <Icon name="x" class="size-3.5" />
+              </button>
+            {/if}
+          </div>
+        {:else}
+          <button
+            type="button"
+            onclick={openQuickSearch}
+            title="Search (/)"
+            aria-label="Search library"
+            class="inline-flex size-9 items-center justify-center rounded-md border transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 {ui.route.name === 'home'
+              ? 'border-white/15 bg-black/60 text-white/85 hover:bg-white/15 hover:text-white'
+              : 'border-border/80 bg-card/95 text-muted-foreground hover:border-input hover:bg-accent hover:text-foreground'}"
+          >
+            <Icon name="search" class="size-4" />
+          </button>
+        {/if}
+      </div>
     {/if}
 
     <main id="main-scroll" bind:this={mainEl} class="relative min-h-0 flex-1 overflow-y-auto">

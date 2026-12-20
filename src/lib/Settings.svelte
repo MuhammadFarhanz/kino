@@ -1,5 +1,12 @@
 <script>
-  import { ui, savePrefs, notify } from './state.svelte.js';
+  import {
+    ui,
+    HOME_SECTION_CATALOG,
+    defaultHomeSections,
+    normalizeHomeSections,
+    savePrefs,
+    notify
+  } from './state.svelte.js';
   import { cacheClear } from './cache.js';
   import { hostOf } from './format.js';
   import Icon from './Icon.svelte';
@@ -19,6 +26,36 @@
   const subtitlePlugins = $derived(
     Array.isArray(ui.prefs.subtitlePlugins) ? ui.prefs.subtitlePlugins : []
   );
+
+  const sectionCatalogById = Object.fromEntries(HOME_SECTION_CATALOG.map((s) => [s.id, s]));
+  const homeSections = $derived(normalizeHomeSections(ui.prefs.homeSections));
+  const homeRowSections = $derived(homeSections.filter((s) => s.id !== 'hero'));
+
+  function updateHomeSections(next) {
+    ui.prefs.homeSections = normalizeHomeSections(next);
+    savePrefs();
+  }
+
+  function toggleHomeSection(id, enabled) {
+    updateHomeSections(
+      homeSections.map((s) => (s.id === id ? { ...s, enabled: Boolean(enabled) } : s))
+    );
+  }
+
+  function moveHomeRowSection(id, delta) {
+    const heroEntry = homeSections.find((s) => s.id === 'hero') ?? { id: 'hero', enabled: true };
+    const rows = [...homeRowSections];
+    const idx = rows.findIndex((s) => s.id === id);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= rows.length) return;
+    [rows[idx], rows[nextIdx]] = [rows[nextIdx], rows[idx]];
+    updateHomeSections([heroEntry, ...rows]);
+  }
+
+  function resetHomeSections() {
+    updateHomeSections(defaultHomeSections());
+    notify('Home layout reset to defaults', 'info');
+  }
 
   async function addPlugin() {
     const input = pluginUrl.trim();
@@ -165,6 +202,26 @@
     <section>
       <h3 class="label-silk mb-2.5 text-muted-foreground">Playback</h3>
       <div class="divide-y rounded-lg border bg-card">
+        <div class={row}>
+          <div>
+            <p class={label}>Player HUD</p>
+            <p class={hint}>
+              Svelte overlay or native mpv Lua OSD (lowest GPU overhead for 4K remuxes). You can
+              also switch live inside the player with <kbd class={kbd}>H</kbd>.
+            </p>
+          </div>
+          <Select
+            class="w-40"
+            bind:value={ui.prefs.hudMode}
+            onValueChange={onPrefChange}
+            options={[
+              { value: 'svelte', label: 'Svelte HUD' },
+              { value: 'lua', label: 'Lua HUD (Native)' }
+            ]}
+            aria-label="Player HUD"
+          />
+        </div>
+
         <div class={row}>
           <div>
             <p class={label}>Autoplay next episode</p>
@@ -374,6 +431,63 @@
                   <Icon name="circle-check" class="mt-0.5 size-3.5 shrink-0 text-primary" />
                 {/if}
               </button>
+            {/each}
+          </div>
+        </div>
+
+        <div class="px-4 py-3.5">
+          <div class="flex items-center justify-between gap-4">
+            <div>
+              <p class={label}>Home sections</p>
+              <p class={hint}>Choose which rows appear on Home and adjust their order.</p>
+            </div>
+            <Button variant="ghost" size="sm" class="text-muted-foreground" onclick={resetHomeSections}>
+              <Icon name="rotate-ccw" class="size-3.5" />
+              Reset
+            </Button>
+          </div>
+          <div class="mt-3 divide-y rounded-md border bg-secondary/35">
+            {#each [homeSections.find((s) => s.id === 'hero') ?? { id: 'hero', enabled: true }, ...homeRowSections] as sec, i (sec.id)}
+              {@const meta = sectionCatalogById[sec.id]}
+              {@const isHero = sec.id === 'hero'}
+              {@const rowIdx = i - 1}
+              <div class="flex items-center justify-between gap-3 px-3 py-2.5">
+                <div class="min-w-0 flex-1">
+                  <p class="text-xs font-medium text-foreground">{meta?.label ?? sec.id}</p>
+                  {#if meta?.description}
+                    <p class="truncate text-[11px] text-muted-foreground">{meta.description}</p>
+                  {/if}
+                </div>
+                <div class="flex shrink-0 items-center gap-1">
+                  {#if !isHero}
+                    <button
+                      type="button"
+                      onclick={() => moveHomeRowSection(sec.id, -1)}
+                      disabled={rowIdx <= 0}
+                      title="Move up"
+                      aria-label="Move {meta?.label} up"
+                      class="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
+                    >
+                      <Icon name="chevron-up" class="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => moveHomeRowSection(sec.id, 1)}
+                      disabled={rowIdx >= homeRowSections.length - 1}
+                      title="Move down"
+                      aria-label="Move {meta?.label} down"
+                      class="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
+                    >
+                      <Icon name="chevron-down" class="size-3.5" />
+                    </button>
+                  {/if}
+                  <Switch
+                    checked={sec.enabled}
+                    onchange={(checked) => toggleHomeSection(sec.id, checked)}
+                    aria-label="Toggle {meta?.label}"
+                  />
+                </div>
+              </div>
             {/each}
           </div>
         </div>

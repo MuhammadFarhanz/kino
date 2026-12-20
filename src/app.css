@@ -7,9 +7,41 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* DroppedNeedle dark theme: black-green stock, acid lime, paper ink, hairline edges. */
+
 :root {
+  /* Default theme: Mono */
   --radius: 0.25rem;
+  --background: #0b0c0c;
+  --foreground: #f4f4f2;
+  --card: #151616;
+  --card-foreground: #f4f4f2;
+  --popover: #151616;
+  --popover-foreground: #f4f4f2;
+  --primary: #f0f0ec;
+  --primary-foreground: #101111;
+  --secondary: #1f2020;
+  --secondary-foreground: #f4f4f2;
+  --muted: #1f2020;
+  --muted-foreground: #bcbcb8;
+  --accent: #2c2d2d;
+  --accent-foreground: #f4f4f2;
+  --destructive: #ff837a;
+  --destructive-foreground: #101111;
+  --border: #2a2b2b;
+  --input: #707272;
+  --ring: #ffffff;
+  --sidebar: #090a0a;
+  --sidebar-foreground: #f4f4f2;
+  --sidebar-primary: #f0f0ec;
+  --sidebar-primary-foreground: #101111;
+  --sidebar-accent: #242525;
+  --sidebar-accent-foreground: #f0f0ec;
+  --sidebar-border: #2a2b2b;
+  --sidebar-ring: #ffffff;
+}
+
+/* Additional color themes. Selected from Settings > Appearance. */
+:root[data-theme='lime'] {
   --background: #090e0b;
   --foreground: #f3f5ef;
   --card: #121913;
@@ -39,7 +71,6 @@
   --sidebar-ring: #d9f69a;
 }
 
-/* Additional color themes. Selected from Settings > Appearance. */
 :root[data-theme='amber'] {
   --background: #0d0a07;
   --foreground: #f7f2ea;
@@ -238,6 +269,11 @@
     margin: 0;
     height: 100%;
   }
+  html.hud-transparent,
+  body.hud-transparent,
+  html.hud-transparent #app {
+    background: transparent !important;
+  }
   html {
     color-scheme: dark;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
@@ -313,6 +349,20 @@
   }
   .row-scroll::-webkit-scrollbar {
     display: none;
+  }
+  #main-scroll {
+    will-change: scroll-position;
+    contain: layout style paint;
+    overscroll-behavior: contain;
+  }
+  .card-contain {
+    contain: layout style paint;
+  }
+  .grid-card-contain {
+    contain: layout style paint;
+  }
+  .row-contain {
+    contain: layout style;
   }
   .skeleton {
     position: relative;

@@ -3,6 +3,21 @@
 // control bar (osc.lua) as comma-separated RRGGBB values.
 export const THEMES = [
   {
+    id: 'mono',
+    name: 'Mono',
+    accent: '#f0f0ec',
+    palette: {
+      accent: 'f0f0ec',
+      accentHi: 'ffffff',
+      panel: '0b0c0c',
+      elevated: '151616',
+      border: '2a2b2b',
+      text: 'f4f4f2',
+      dim: 'bcbcb8',
+      muted: '909292'
+    }
+  },
+  {
     id: 'lime',
     name: 'Lime',
     accent: '#b8ef64',
@@ -76,25 +91,10 @@ export const THEMES = [
       dim: 'bdb4d6',
       muted: '8d84a6'
     }
-  },
-  {
-    id: 'mono',
-    name: 'Mono',
-    accent: '#f0f0ec',
-    palette: {
-      accent: 'f0f0ec',
-      accentHi: 'ffffff',
-      panel: '0b0c0c',
-      elevated: '151616',
-      border: '2a2b2b',
-      text: 'f4f4f2',
-      dim: 'bcbcb8',
-      muted: '909292'
-    }
   }
 ];
 
-export const DEFAULT_THEME = 'lime';
+export const DEFAULT_THEME = 'mono';
 
 export function themeById(id) {
   return THEMES.find((theme) => theme.id === id) ?? THEMES[0];

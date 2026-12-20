@@ -1,12 +1,12 @@
 // Generates assets/icon.png (1024x1024) without external dependencies.
-// Flat DroppedNeedle-style mark: near-black stock tile with tight corners,
-// a bold acid-lime film frame, and a dark play cutout.
+// Kino cinema mark: obsidian rounded tile with subtle top spotlight, crisp
+// hairline edge, geometric ivory K, and luminous lime play aperture.
 import { deflateSync } from 'node:zlib';
 import { writeFileSync, mkdirSync } from 'node:fs';
 
 const W = 1024;
 const H = 1024;
-const RADIUS = 36; // tight corners on the tile
+const RADIUS = 216; // refined squircle-like rounded app tile
 const SS = 4;
 
 function inRoundedRect(x, y, left, top, right, bottom, r) {
@@ -18,44 +18,93 @@ function inRoundedRect(x, y, left, top, right, bottom, r) {
   return dx * dx + dy * dy <= r * r;
 }
 
-// Play triangle pointing right, optically centered.
-function inTriangle(x, y) {
-  const ax = 429, ay = 356, bx = 429, by = 668, cx = 677, cy = 512;
-  const d1 = (x - bx) * (ay - by) - (ax - bx) * (y - by);
-  const d2 = (x - cx) * (by - cy) - (bx - cx) * (y - cy);
-  const d3 = (x - ax) * (cy - ay) - (cx - ax) * (y - ay);
-  const neg = d1 < 0 || d2 < 0 || d3 < 0;
-  const pos = d1 > 0 || d2 > 0 || d3 > 0;
-  return !(neg && pos);
+function inPolygon(x, y, points) {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const [xi, yi] = points[i];
+    const [xj, yj] = points[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
 }
+
+// Geometry matching src/lib/Logo.svelte (32-unit grid, padded nicely in 1024px tile).
+const PAD = 160;
+const INNER = W - PAD * 2;
+const SCALE = INNER / 32;
+const toPx = ([x, y]) => [PAD + x * SCALE, PAD + y * SCALE];
+
+const STEM = {
+  left: PAD + 4.5 * SCALE,
+  top: PAD + 4 * SCALE,
+  right: PAD + 10.0 * SCALE,
+  bottom: PAD + 28 * SCALE,
+  r: 1.2 * SCALE
+};
+
+const CHEVRON = [
+  [12.2, 16],
+  [20.5, 4],
+  [26.5, 4],
+  [17.4, 16],
+  [26.5, 28],
+  [20.5, 28]
+].map(toPx);
+
+const PLAY_TRI = [
+  [21.5, 12.2],
+  [28.5, 16],
+  [21.5, 19.8]
+].map(toPx);
 
 // Returns [r, g, b, a] for one sample inside the icon.
 function sample(x, y) {
   if (!inRoundedRect(x, y, 0, 0, W, H, RADIUS)) return [0, 0, 0, 0];
 
-  // Near-black stock, very slight top light.
+  // Deep obsidian tile (#090e0b -> #111914) with a subtle radial spotlight from top-left.
   const t = Math.min(1, Math.max(0, y / H));
-  let r = 12 - 4 * t;
-  let g = 18 - 6 * t;
-  let b = 13 - 4 * t;
+  const dx = (x - W * 0.38) / W;
+  const dy = (y - H * 0.22) / H;
+  const glow = Math.max(0, 1 - Math.sqrt(dx * dx + dy * dy) * 1.45);
+  const limeGlow = Math.max(
+    0,
+    1 - Math.hypot((x - W * 0.72) / W, (y - H * 0.5) / H) * 2.4
+  );
 
-  // Hairline edge inside the tile.
-  const edge = Math.min(x, y, W - 1 - x, H - 1 - y);
-  if (edge < 10) {
-    const k = 0.7;
-    r = r + (38 - r) * k;
-    g = g + (49 - g) * k;
-    b = b + (40 - b) * k;
+  let r = 13 + 10 * glow + 14 * limeGlow - 4 * t;
+  let g = 19 + 14 * glow + 26 * limeGlow - 5 * t;
+  let b = 15 + 11 * glow + 8 * limeGlow - 4 * t;
+
+  // Crisp inner hairline border.
+  const inInner = inRoundedRect(x, y, 10, 10, W - 10, H - 10, RADIUS - 10);
+  if (!inInner) {
+    const rim = 0.65 - 0.25 * t;
+    r = r + (66 - r) * rim;
+    g = g + (86 - g) * rim;
+    b = b + (68 - b) * rim;
   }
 
-  // Acid-lime film frame with a lime play mark in the dark opening.
-  const inOuter = inRoundedRect(x, y, 176, 176, 848, 848, 56);
-  const inInner = inRoundedRect(x, y, 286, 286, 738, 738, 20);
-  if ((inOuter && !inInner) || (inInner && inTriangle(x, y))) {
-    const k = Math.min(1, Math.max(0, (y - 176) / 672));
-    r = 197 - 14 * k;
-    g = 244 - 9 * k;
-    b = 122 - 22 * k;
+  // Ivory K stem & chevron (#f3f5ef with gentle top sheen).
+  if (
+    inRoundedRect(x, y, STEM.left, STEM.top, STEM.right, STEM.bottom, STEM.r) ||
+    inPolygon(x, y, CHEVRON)
+  ) {
+    const k = Math.min(1, Math.max(0, (y - PAD) / INNER));
+    r = 248 - 14 * k;
+    g = 250 - 13 * k;
+    b = 244 - 16 * k;
+    return [r, g, b, 255];
+  }
+
+  // Luminous Kino lime play aperture (#b8ef64 -> #9de046).
+  if (inPolygon(x, y, PLAY_TRI)) {
+    const k = Math.min(1, Math.max(0, (y - H * 0.35) / (H * 0.3)));
+    r = 194 - 24 * k;
+    g = 244 - 18 * k;
+    b = 110 - 24 * k;
+    return [r, g, b, 255];
   }
 
   return [r, g, b, 255];
@@ -85,9 +134,9 @@ for (let y = 0; y < H; y++) {
     const alphaSum = a * inv;
     if (alphaSum > 0) {
       const cover = alphaSum / 255;
-      raw[i] = Math.round(r * inv / cover);
-      raw[i + 1] = Math.round(g * inv / cover);
-      raw[i + 2] = Math.round(b * inv / cover);
+      raw[i] = Math.round((r * inv) / cover);
+      raw[i + 1] = Math.round((g * inv) / cover);
+      raw[i + 2] = Math.round((b * inv) / cover);
       raw[i + 3] = Math.round(alphaSum);
     }
   }

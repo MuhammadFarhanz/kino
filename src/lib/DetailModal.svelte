@@ -19,7 +19,7 @@
     togglePlayed,
     notify
   } from './state.svelte.js';
-  import { startPlayback } from './playback.svelte.js';
+  import { player, startPlayback } from './playback.svelte.js';
   import { episodeCode, formatRuntime, progressPercent, seasonCountText } from './format.js';
   import Icon from './Icon.svelte';
   import Button from './ui/Button.svelte';
@@ -164,20 +164,31 @@
   function playMain() {
     if (!item) return;
     if (isBoxSet) {
-      if (collectionItems.length) startPlayback(session, collectionItems[0], collectionItems);
+      if (collectionItems.length) {
+        const queue = collectionItems;
+        closeDetail();
+        startPlayback(session, queue[0], queue);
+      }
       return;
     }
     if (isSeries) {
       if (nextEpisode) {
-        startPlayback(session, nextEpisode, seriesQueue.length ? seriesQueue : shownEpisodes);
+        const ep = nextEpisode;
+        const queue = seriesQueue.length ? seriesQueue : shownEpisodes;
+        closeDetail();
+        startPlayback(session, ep, queue);
       }
       return;
     }
-    startPlayback(session, item);
+    const target = item;
+    closeDetail();
+    startPlayback(session, target);
   }
 
   function playEpisode(ep) {
-    startPlayback(session, ep, seriesQueue.length ? seriesQueue : shownEpisodes);
+    const queue = seriesQueue.length ? seriesQueue : shownEpisodes;
+    closeDetail();
+    startPlayback(session, ep, queue);
   }
 
   function playRandom() {
@@ -229,13 +240,13 @@
 </script>
 
 <Dialog.Root
-  open={Boolean(ui.detail && item)}
+  open={Boolean(ui.detail && item && !player.starting && !player.embedded)}
   onOpenChange={(open) => {
     if (!open) closeDetail();
   }}
 >
   <Dialog.Portal>
-    {#if ui.detail && item}
+    {#if ui.detail && item && !player.starting && !player.embedded}
       <Dialog.Overlay class="animate-fade-in fixed inset-0 z-50 bg-black/80" />
       <Dialog.Content
         bind:ref={scrollEl}

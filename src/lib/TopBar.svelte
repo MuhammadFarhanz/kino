@@ -12,15 +12,17 @@
 
   let input = $state(null);
   let searchOpen = $state(false);
+  let draft = $state('');
+  let searchTimer = null;
   let refreshing = $state(false);
   let themeMenuOpen = $state(false);
   let userMenuOpen = $state(false);
   let moreLibsOpen = $state(false);
 
   const isNavbar = $derived((ui.prefs.navLayout ?? 'sidebar') === 'navbar');
-  const q = $derived(ui.route.name === 'search' ? (ui.route.q ?? '') : '');
+  const routeQ = $derived(ui.route.name === 'search' ? (ui.route.q ?? '') : '');
   const onSearchRoute = $derived(ui.route.name === 'search');
-  const searchExpanded = $derived(searchOpen || onSearchRoute || q.length > 0);
+  const searchExpanded = $derived(searchOpen || onSearchRoute || draft.length > 0);
   const currentTheme = $derived(themeById(ui.prefs.theme));
   const initial = $derived((session?.userName ?? '?').slice(0, 1).toUpperCase());
 
@@ -67,39 +69,104 @@
   });
 
   $effect(() => {
+    if (onSearchRoute) {
+      draft = routeQ;
+    } else if (!searchOpen) {
+      draft = '';
+    }
+  });
+
+  $effect(() => {
+    return () => {
+      if (searchTimer) clearTimeout(searchTimer);
+    };
+  });
+
+  let lastFocusSearchTick = ui.focusSearchTick;
+  $effect(() => {
     const tick = ui.focusSearchTick;
-    if (tick > 0 && input && input.offsetParent !== null) {
+    if (tick === lastFocusSearchTick) return;
+    lastFocusSearchTick = tick;
+    if (input && input.offsetParent !== null) {
       searchOpen = true;
       input.focus();
       input.select();
     }
   });
 
-  function onSearchInput(event) {
-    const value = event.currentTarget.value;
+  function commitSearch(value) {
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    const trimmed = value.trim();
     if (ui.route.name === 'search') {
       ui.route = { ...ui.route, q: value };
-    } else {
-      navigate({ name: 'search', q: value });
+    } else if (trimmed) {
+      navigate({ name: 'search', q: trimmed });
+    }
+  }
+
+  function onSearchInput(event) {
+    const value = event.currentTarget.value;
+    draft = value;
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    if (ui.route.name === 'search') {
+      ui.route = { ...ui.route, q: value };
+      return;
+    }
+    if (value.trim()) {
+      searchTimer = setTimeout(() => {
+        searchTimer = null;
+        if (ui.route.name !== 'search' && draft.trim()) {
+          navigate({ name: 'search', q: draft.trim() });
+        }
+      }, 500);
     }
   }
 
   function clearSearch() {
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    draft = '';
     if (ui.route.name === 'search') {
       ui.route = { ...ui.route, q: '' };
-      input?.focus();
     }
+    input?.focus();
   }
 
   function onSearchKeydown(event) {
-    if (event.key === 'Escape' && ui.route.name === 'search' && q) {
-      event.stopPropagation();
-      clearSearch();
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      commitSearch(draft);
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (draft) {
+        event.stopPropagation();
+        clearSearch();
+      } else if (!onSearchRoute) {
+        event.stopPropagation();
+        searchOpen = false;
+        input?.blur();
+      }
     }
   }
 
   function onSearchBlur() {
-    if (!q && !onSearchRoute) searchOpen = false;
+    if (!draft.trim() && !onSearchRoute) {
+      if (searchTimer) {
+        clearTimeout(searchTimer);
+        searchTimer = null;
+      }
+      draft = '';
+      searchOpen = false;
+    }
   }
 
   function triggerRefresh() {
@@ -145,11 +212,11 @@
 
 <header
   class={cn(
-    'flex h-14 shrink-0 items-center gap-2 px-3 sm:px-5',
+    'flex h-14 shrink-0 items-center gap-2 border-b px-3 sm:px-5',
     mobileOnly && 'md:hidden',
     overlay
-      ? 'absolute inset-x-0 top-0 z-30 bg-gradient-to-b from-black/80 via-black/35 to-transparent'
-      : 'border-b border-border/70 bg-background/85 backdrop-blur-xl'
+      ? 'absolute inset-x-0 top-0 z-30 border-transparent bg-gradient-to-b from-black/80 via-black/35 to-transparent'
+      : 'border-border/70 bg-background/95'
   )}
 >
   <!-- Left: mobile drawer, back, navbar links (navbar mode) or route title (sidebar mode) -->
@@ -182,15 +249,12 @@
       <button
         type="button"
         onclick={() => navigate({ name: 'home' }, { reset: true })}
-        class="mr-1 hidden items-center gap-2 rounded-md px-1.5 py-1 transition-opacity outline-none hover:opacity-85 focus-visible:ring-[3px] focus-visible:ring-ring/50 md:inline-flex"
+        class="mr-2 hidden items-center rounded-md px-1.5 py-1 transition-opacity outline-none hover:opacity-85 focus-visible:ring-[3px] focus-visible:ring-ring/50 md:inline-flex"
         aria-label="Kino Home"
       >
-        <span class="grid size-6 place-items-center rounded-sm bg-primary/20 text-primary">
-          <Icon name="clapperboard" class="size-3.5" />
-        </span>
         <span
           class={cn(
-            'font-display text-lg tracking-wider',
+            'font-display text-xl tracking-wider',
             overlay ? 'text-white' : 'text-foreground'
           )}
         >
@@ -319,7 +383,7 @@
       />
       <Input
         bind:ref={input}
-        value={q}
+        value={draft}
         oninput={onSearchInput}
         onkeydown={onSearchKeydown}
         onfocus={() => (searchOpen = true)}
@@ -332,13 +396,13 @@
         class={cn(
           'h-8 pr-8 pl-8 text-xs transition-[background-color,border-color,box-shadow,opacity] duration-200 md:text-xs',
           overlay
-            ? 'border-white/15 bg-black/35 text-white placeholder:text-white/50 backdrop-blur-md focus-visible:border-white/30 focus-visible:ring-white/15'
+            ? 'border-white/15 bg-black/55 text-white placeholder:text-white/50 focus-visible:border-white/30 focus-visible:ring-white/15'
             : 'border-border/60 bg-secondary/60 focus-visible:border-ring/50 focus-visible:ring-ring/25',
           !searchExpanded && 'cursor-pointer pr-2 placeholder:text-transparent sm:pr-8 sm:placeholder:text-muted-foreground/80',
           !searchExpanded && overlay && 'sm:placeholder:text-white/50'
         )}
       />
-      {#if q}
+      {#if draft}
         <Button
           variant="ghost"
           size="icon-xs"
@@ -444,7 +508,7 @@
           class={cn(
             'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-1.5 transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
             overlay
-              ? 'border-white/15 bg-black/35 text-white backdrop-blur-md hover:bg-white/15'
+              ? 'border-white/15 bg-black/55 text-white hover:bg-white/15'
               : 'border-border/70 bg-secondary/70 text-foreground hover:bg-accent'
           )}
           aria-label="Account menu"

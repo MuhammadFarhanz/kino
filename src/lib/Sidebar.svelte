@@ -110,15 +110,12 @@
       type="button"
       onclick={() => go({ name: 'home' })}
       class={cn(
-        'flex items-center gap-2 rounded-md px-1 py-1 text-left transition-opacity outline-none hover:opacity-85 focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/50',
+        'flex items-center rounded-md px-1 py-1 text-left transition-opacity outline-none hover:opacity-85 focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/50',
         collapsed && 'md:hidden'
       )}
       aria-label="Kino Home"
     >
-      <span class="grid size-6 place-items-center rounded-sm bg-primary/15 text-primary">
-        <Icon name="clapperboard" class="size-3.5" />
-      </span>
-      <span class="font-display text-lg tracking-wider text-foreground">Kino</span>
+      <span class="font-display text-xl tracking-wider text-foreground">Kino</span>
     </button>
 
     {#if !drawerOnly}

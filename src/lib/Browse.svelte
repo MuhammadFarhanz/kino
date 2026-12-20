@@ -68,9 +68,22 @@
   let items = $state([]);
   let total = $state(0);
   let loading = $state(true);
+  let refreshing = $state(false);
+  let hasLoaded = $state(false);
+  let showSkeleton = $state(false);
   let loadingMore = $state(false);
   let error = $state('');
   let loadSeq = 0;
+  let skeletonTimer = null;
+
+  function clearSkeletonTimer() {
+    if (skeletonTimer) {
+      clearTimeout(skeletonTimer);
+      skeletonTimer = null;
+    }
+  }
+
+  $effect(() => () => clearSkeletonTimer());
 
   // Metadata for dropdowns (genres/years) comes from the server filters API.
   $effect(() => {
@@ -105,10 +118,17 @@
 
   async function load(reset = true) {
     const seq = ++loadSeq;
+    clearSkeletonTimer();
     if (reset) {
       loading = true;
       loadingMore = false;
       error = '';
+      if (!hasLoaded) {
+        skeletonTimer = setTimeout(() => {
+          skeletonTimer = null;
+          if (loading && !hasLoaded && items.length === 0) showSkeleton = true;
+        }, 180);
+      }
     } else {
       loadingMore = true;
     }
@@ -117,21 +137,16 @@
     const filtersParam = FILTERS.find((f) => f.value === filter)?.param ?? '';
     const isDefault = isDefaultQuery();
 
-    if (reset) {
-      if (isDefault) {
-        const saved = await cacheGet(cacheKey());
-        if (seq !== loadSeq) return;
-        if (saved?.Items?.length) {
-          items = saved.Items;
-          total = saved.TotalRecordCount ?? saved.Items.length;
-          loading = false;
-        } else {
-          items = [];
-          total = 0;
-        }
-      } else {
-        items = [];
-        total = 0;
+    if (reset && isDefault && !hasLoaded) {
+      const saved = await cacheGet(cacheKey());
+      if (seq !== loadSeq) return;
+      if (saved && Array.isArray(saved.Items)) {
+        clearSkeletonTimer();
+        items = saved.Items;
+        total = saved.TotalRecordCount ?? saved.Items.length;
+        hasLoaded = true;
+        showSkeleton = false;
+        loading = false;
       }
     }
 
@@ -156,13 +171,17 @@
         items = [...items, ...page.filter((entry) => !seen.has(entry.Id))];
       }
       total = data?.TotalRecordCount ?? items.length;
+      hasLoaded = true;
       if (isDefault && reset) cachePut(cacheKey(), data, LIST_TTL);
     } catch (err) {
       if (seq !== loadSeq) return;
+      hasLoaded = true;
       if (items.length === 0) error = `Could not load this library: ${err?.message ?? err}`;
       else notify(`Could not load more: ${err?.message ?? err}`, 'error');
     } finally {
       if (seq === loadSeq) {
+        clearSkeletonTimer();
+        showSkeleton = false;
         loading = false;
         loadingMore = false;
       }
@@ -173,8 +192,15 @@
   $effect(() => {
     const signature = [type, genre, year, sortBy, sortOrder, filter, view.id].join('|');
     void signature;
-    load(true);
+    untrack(() => load(true));
   });
+
+  async function triggerRefresh() {
+    if (refreshing) return;
+    refreshing = true;
+    await load(true);
+    refreshing = false;
+  }
 
   function changeType(next) {
     type = next;
@@ -204,18 +230,18 @@
     <div class="min-w-0">
       <h2 class="truncate font-display text-3xl">{view.title}</h2>
       <p class="mt-0.5 text-xs text-muted-foreground">
-        {total ? `${total} title${total === 1 ? '' : 's'}` : loading ? 'Loading…' : 'Nothing here yet'}
+        {total ? `${total} title${total === 1 ? '' : 's'}` : !hasLoaded ? 'Loading…' : 'Nothing here yet'}
       </p>
     </div>
     <div class="flex shrink-0 items-center gap-1">
       <Button
         variant="ghost"
         size="icon-sm"
-        onclick={() => load(true)}
+        onclick={triggerRefresh}
         title="Refresh"
         aria-label="Refresh library"
       >
-        <Icon name="refresh" class="size-4" />
+        <Icon name="refresh" class={cn('size-4', refreshing && 'animate-spin text-primary')} />
       </Button>
       <div class="flex items-center rounded-md border border-border bg-card p-[3px]">
         <button
@@ -303,15 +329,17 @@
     </div>
   </div>
 
-  {#if loading && items.length === 0}
-    <div class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-6">
-      {#each Array(12) as _, i (i)}
-        <div>
-          <div class="skeleton aspect-[2/3] w-full rounded-md"></div>
-          <div class="skeleton mt-2 h-3.5 w-3/4 rounded-sm"></div>
-        </div>
-      {/each}
-    </div>
+  {#if !hasLoaded && loading && items.length === 0}
+    {#if showSkeleton}
+      <div class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-6">
+        {#each Array(12) as _, i (i)}
+          <div>
+            <div class="skeleton aspect-[2/3] w-full rounded-md"></div>
+            <div class="skeleton mt-2 h-3.5 w-3/4 rounded-sm"></div>
+          </div>
+        {/each}
+      </div>
+    {/if}
   {:else if error && items.length === 0}
     <div class="mx-auto mt-16 max-w-sm rounded-lg border border-destructive/30 bg-card p-6 text-center">
       <Icon name="circle-x" class="mx-auto size-8 text-destructive" />
@@ -342,18 +370,23 @@
       </div>
     </div>
   {:else if layout === 'grid'}
-    <div class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-6">
+    <div
+      class={cn(
+        'grid grid-cols-2 gap-x-4 gap-y-5 transition-opacity duration-150 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-6',
+        loading && 'opacity-60'
+      )}
+    >
       {#each items as item (item.Id)}
         <MediaCard {session} {item} fluid />
       {/each}
     </div>
   {:else}
-    <div class="flex flex-col">
+    <div class={cn('flex flex-col transition-opacity duration-150', loading && 'opacity-60')}>
       {#each rendered as item (item.Id)}
         {@const thumb = thumbUrl(session, item, 480)}
         {@const pct = progressPercent(item)}
         <div
-          class="group flex cursor-pointer items-center gap-4 rounded-md px-2 py-2.5 transition-colors hover:bg-accent/50"
+          class="card-contain group flex cursor-pointer items-center gap-4 rounded-md px-2 py-2.5 transition-colors hover:bg-accent/50"
           role="button"
           tabindex="0"
           onclick={() => openDetail(item)}
@@ -366,7 +399,7 @@
         >
           <div class="relative aspect-video w-32 shrink-0 overflow-hidden rounded-sm border bg-muted sm:w-44">
             {#if thumb}
-              <img src={thumb} alt="" loading="lazy" class="h-full w-full object-cover" />
+              <img src={thumb} alt="" loading="lazy" decoding="async" class="h-full w-full object-cover" />
             {:else}
               <div class="grid h-full w-full place-items-center">
                 <Icon name="film" class="size-6 text-muted-foreground/50" />

@@ -18,15 +18,15 @@ local utils = require "mp.utils"
 pcall(function() mp.set_property_native("window-dragging", false) end)
 
 -- Theme colors in ASS BBGGRR format (updated dynamically from user-data/jf/palette).
-local WHITE     = "EFF5F3"
-local DIM       = "B8C9BA"
-local MUTED     = "889988"
+local WHITE     = "F2F4F4"
+local DIM       = "B8BCBC"
+local MUTED     = "929290"
 local BLACK     = "000000"
-local ACCENT    = "64EFB8"
-local ACCENT_HI = "9AF6D9"
-local PANEL     = "0B0E09"
-local ELEVATED  = "131912"
-local BORDER    = "283126"
+local ACCENT    = "ECF0F0"
+local ACCENT_HI = "FFFFFF"
+local PANEL     = "0C0C0B"
+local ELEVATED  = "161615"
+local BORDER    = "2B2B2A"
 
 local PALETTE_KEY       = "user-data/jf/palette"
 local FULLSCREEN_KEY    = "user-data/jf/fullscreen"
@@ -45,6 +45,9 @@ local MINI_KEY          = "user-data/jf/mini"
 local REDUCE_MOTION_KEY = "user-data/jf/reduce-motion"
 local DRAGGING_KEY      = "user-data/jf/dragging"
 local DRAG_POS_KEY      = "user-data/jf/drag-pos"
+local LUA_ENABLED_KEY   = "user-data/jf/lua-enabled"
+local HUD_SWITCH_KEY    = "user-data/jf/hud-switch"
+local HUD_VISIBLE_KEY   = "user-data/jf/hud-visible"
 
 local HIDE_AFTER = 3.0
 local TOAST_SECONDS = 1.6
@@ -61,6 +64,7 @@ local R_LG = 6 -- dock, panels, popovers, cards, toasts
 
 -- Cached player properties populated exclusively by mpv observers.
 local P = {
+  lua_enabled = true,
   pos = 0,
   dur = 0,
   paused = false,
@@ -72,6 +76,7 @@ local P = {
   aid = "",
   sub_delay = 0,
   sub_scale = 1.0,
+  sub_pos = 100,
   tracks_sub = {},
   tracks_audio = {},
   cache_dur = 0,
@@ -870,15 +875,15 @@ local function layout()
   local sbtn = compact and 30 or 32
 
   -- Floating bottom cinema dock geometry.
-  local dock_h = mini and 74 or (compact and 84 or 94)
-  local dock_mb = mini and 10 or (compact and 16 or 22)
+  local dock_h = mini and 68 or (compact and 76 or 84)
+  local dock_mb = mini and 10 or (compact and 14 or 20)
   local dock_w = math.max(240, w - 2 * margin)
   local dock_x = margin
   local dock_y = h - dock_mb - dock_h
-  local pad_x = mini and 12 or (compact and 16 or 20)
+  local pad_x = mini and 12 or (compact and 14 or 16)
 
-  local seek_cy = dock_y + (mini and 18 or (compact and 20 or 22))
-  local row_cy = dock_y + dock_h - (mini and 25 or (compact and 28 or 31))
+  local seek_cy = dock_y + (mini and 14 or (compact and 15 or 16))
+  local row_cy = dock_y + dock_h - (mini and 26 or (compact and 29 or 32))
 
   local L = {
     w = w, h = h, compact = compact, mini = mini,
@@ -957,7 +962,7 @@ local function layout()
   end
 
   L.speaker = { x = cur, y = row_cy - sbtn / 2, w = sbtn, h = sbtn }
-  cur = cur + sbtn + 2
+  cur = cur + sbtn + (mini and 4 or 6)
 
   local volW = mini and 46 or (compact and 56 or 78)
   L.vol = { x = cur, y = row_cy - 2, w = volW, h = 4 }
@@ -1139,7 +1144,7 @@ local function menu_rect(L)
   L = L or layout()
   local items, current, title, count_label = menu_items()
   local has_sub_foot = (S.menu == "sub")
-  local foot_h = has_sub_foot and (MENU_FOOT * 2) or 0
+  local foot_h = has_sub_foot and (MENU_FOOT * 3) or 0
   local reserve = (S.menu and S.toast) and 44 or 0
   local avail_h = (L.dock.y - 12) - (L.topY + L.btn + 10) - reserve
   local max_rows = math.max(1, math.floor((avail_h - MENU_HEAD - foot_h - 10) / MENU_ROW))
@@ -1187,7 +1192,8 @@ local function menu_rect(L)
     sub_controls = {
       y = fy,
       size = stepper_row(fy),
-      delay = stepper_row(fy + MENU_FOOT)
+      pos = stepper_row(fy + MENU_FOOT),
+      delay = stepper_row(fy + MENU_FOOT * 2)
     }
   end
 
@@ -1287,6 +1293,10 @@ end
 
 local function draw()
   local L = layout()
+  if not P.lua_enabled then
+    emit_osd(L.w, L.h, "")
+    return
+  end
   if not S.ready then
     draw_loading(L)
     return
@@ -1323,13 +1333,6 @@ local function draw()
     if paused then
       lines[#lines + 1] = box(0, 0, L.w, L.h, 0, BLACK, fa(0.28))
     end
-
-    -- Soft edge scrims for effortless contrast over bright scenes.
-    lines[#lines + 1] = vgrad(0, 0, L.w, L.compact and 84 or 108, BLACK, 0.72 * hud_a, 0, 10, 1.35)
-    lines[#lines + 1] = vgrad(
-      0, L.h - (L.compact and 136 or 176), L.w, L.compact and 136 or 176,
-      BLACK, 0, 0.76 * hud_a, 12, 1.5
-    )
 
     -- Top bar: Back button, editorial title block, live badges, Mini, Info.
     local back_bg = btn_bg(L.back, R_MD, S.hover_id == "back", false)
@@ -1743,6 +1746,15 @@ local function draw()
       draw_step_btn(sz.val, "sub_size_reset", tostring(spct) .. "%", math.abs(sval - 1.0) >= 0.02)
       draw_step_btn(sz.plus, "sub_size_plus", "+", false)
 
+      -- Position row.
+      local sp = sc.pos
+      local pcy = sp.y + MENU_FOOT / 2
+      lines[#lines + 1] = text_an(4, M.x + 14, pcy + 0.5, 10, MUTED, 0, "POSITION", true, true, 1.0)
+      draw_step_btn(sp.minus, "sub_pos_up", "↑", false)
+      local pval = math.floor((P.sub_pos or 100) + 0.5)
+      draw_step_btn(sp.val, "sub_pos_reset", tostring(pval) .. "%", math.abs(pval - 100) >= 1)
+      draw_step_btn(sp.plus, "sub_pos_down", "↓", false)
+
       -- Sync Delay row.
       local dl = sc.delay
       local dcy = dl.y + MENU_FOOT / 2
@@ -1810,6 +1822,7 @@ local function flush_draw()
 end
 
 local function schedule_draw(immediate)
+  if not P.lua_enabled then return end
   dirty = true
   if immediate then
     flush_draw()
@@ -1837,6 +1850,7 @@ end
 
 local function animate_hud(want_visible)
   S.visible = want_visible
+  mp.set_property(HUD_VISIBLE_KEY, want_visible and "1" or "0")
   local target = want_visible and 1.0 or 0.0
   if P.reduce_motion or math.abs(S.hud_alpha - target) < 0.01 then
     stop_fade()
@@ -2037,6 +2051,17 @@ local function adjust_sub_scale(delta)
   show_toast(delta == 0 and "Subtitle size reset (100%)" or ("Subtitle size " .. tostring(pct) .. "%"))
 end
 
+local function adjust_sub_pos(delta)
+  local target
+  if delta == 0 then
+    target = 100
+  else
+    target = clamp(math.floor((P.sub_pos or 100) + delta + 0.5), 0, 100)
+  end
+  mp.set_property_number("sub-pos", target)
+  show_toast(delta == 0 and "Subtitle position reset (100%)" or ("Subtitle position " .. tostring(target) .. "%"))
+end
+
 local sub_search_seq = 0
 local function request_subtitle_search()
   sub_search_seq = sub_search_seq + 1
@@ -2209,6 +2234,9 @@ local function hover_at(x, y)
       if hit(sc.size.minus, x, y, 1) then S.hover_id = "sub_size_minus"; return end
       if hit(sc.size.val, x, y, 1) then S.hover_id = "sub_size_reset"; return end
       if hit(sc.size.plus, x, y, 1) then S.hover_id = "sub_size_plus"; return end
+      if hit(sc.pos.minus, x, y, 1) then S.hover_id = "sub_pos_up"; return end
+      if hit(sc.pos.val, x, y, 1) then S.hover_id = "sub_pos_reset"; return end
+      if hit(sc.pos.plus, x, y, 1) then S.hover_id = "sub_pos_down"; return end
       if hit(sc.delay.minus, x, y, 1) then S.hover_id = "sub_delay_minus"; return end
       if hit(sc.delay.val, x, y, 1) then S.hover_id = "sub_delay_reset"; return end
       if hit(sc.delay.plus, x, y, 1) then S.hover_id = "sub_delay_plus"; return end
@@ -2261,7 +2289,7 @@ local function hover_at(x, y)
 end
 
 local function on_mouse_move(x, y)
-  if not S.ready then return end
+  if not P.lua_enabled or not S.ready then return end
   if S.drag == "seek" then
     S.mx, S.my = x, y
     seek_drag_frac(seek_frac_at(layout(), x))
@@ -2316,6 +2344,7 @@ local function on_mouse_move(x, y)
 end
 
 local function on_mouse_down(x, y)
+  if not P.lua_enabled then return end
   S.mx, S.my = x, y
   local L = layout()
 
@@ -2326,6 +2355,9 @@ local function on_mouse_down(x, y)
       if hit(sc.size.minus, x, y, 1) then adjust_sub_scale(-0.1); return end
       if hit(sc.size.val, x, y, 1) then adjust_sub_scale(0); return end
       if hit(sc.size.plus, x, y, 1) then adjust_sub_scale(0.1); return end
+      if hit(sc.pos.minus, x, y, 1) then adjust_sub_pos(-5); return end
+      if hit(sc.pos.val, x, y, 1) then adjust_sub_pos(0); return end
+      if hit(sc.pos.plus, x, y, 1) then adjust_sub_pos(5); return end
       if hit(sc.delay.minus, x, y, 1) then adjust_sub_delay(-0.1); return end
       if hit(sc.delay.val, x, y, 1) then adjust_sub_delay(0); return end
       if hit(sc.delay.plus, x, y, 1) then adjust_sub_delay(0.1); return end
@@ -2471,6 +2503,7 @@ local bind_counter = 0
 local function bind(key, fn, opts)
   bind_counter = bind_counter + 1
   mp.add_forced_key_binding(key, "kino-" .. tostring(bind_counter), function(event)
+    if not P.lua_enabled then return end
     fn(event)
   end, opts)
 end
@@ -2500,6 +2533,8 @@ bind("SPACE", function() if S.menu then menu_activate() else toggle_pause() end 
 bind("ENTER", function() if S.menu then menu_activate() else toggle_pause() end end)
 bind("KP_ENTER", function() if S.menu then menu_activate() else toggle_pause() end end)
 bind("k", function() toggle_pause() end)
+bind("h", function() mp.set_property(HUD_SWITCH_KEY, "svelte") end)
+bind("H", function() mp.set_property(HUD_SWITCH_KEY, "svelte") end)
 
 bind("LEFT", function() seek_relative(-10) end, { repeatable = true })
 bind("RIGHT", function() seek_relative(10) end, { repeatable = true })
@@ -2549,6 +2584,8 @@ bind("v", function() cycle_audio() end)
 bind("z", function() adjust_sub_delay(-0.1) end, { repeatable = true })
 bind("x", function() adjust_sub_delay(0.1) end, { repeatable = true })
 bind("Z", function() adjust_sub_delay(0) end)
+bind("r", function() adjust_sub_pos(-5) end, { repeatable = true })
+bind("R", function() adjust_sub_pos(5) end, { repeatable = true })
 
 bind("[", function() cycle_speed(-1); show_controls() end, { repeatable = true })
 bind("]", function() cycle_speed(1); show_controls() end, { repeatable = true })
@@ -2730,6 +2767,7 @@ observe("sid", function(v) P.sid = v ~= nil and tostring(v) or "no"; if S.ready 
 observe("aid", function(v) P.aid = v ~= nil and tostring(v) or ""; if S.ready then schedule_draw(true) end end)
 observe("sub-delay", function(v) P.sub_delay = type(v) == "number" and v or 0; if S.ready and (S.menu == "sub" or S.info) then schedule_draw(true) end end)
 observe("sub-scale", function(v) P.sub_scale = type(v) == "number" and v or 1.0; if S.ready and S.menu == "sub" then schedule_draw(true) end end)
+observe("sub-pos", function(v) P.sub_pos = type(v) == "number" and v or 100; if S.ready and S.menu == "sub" then schedule_draw(true) end end)
 observe("speed", function(v) P.speed = type(v) == "number" and v or 1.0; if S.ready then schedule_draw(true) end end)
 observe("volume", function(v) P.volume = type(v) == "number" and v or 100; if S.ready and S.hud_alpha > 0.01 then schedule_draw(true) end end)
 observe("mute", function(v) P.muted = v == true; if S.ready and S.hud_alpha > 0.01 then schedule_draw(true) end end)
@@ -2832,9 +2870,51 @@ mp.register_event("end-file", function()
   end
 end)
 
--- Initial palette sync & loading screen boot.
+observe(LUA_ENABLED_KEY, function(value)
+  local enabled = value ~= "0" and value ~= "false"
+  if P.lua_enabled == enabled then return end
+  P.lua_enabled = enabled
+  if not enabled then
+    stop_fade()
+    stop_spin()
+    stop_drag_timer()
+    S.menu = nil
+    S.info = false
+    S.toast = nil
+    S.visible = false
+    S.hud_alpha = 0
+    emit_osd(S.w, S.h, "")
+  else
+    apply_palette_raw(jf_get(PALETTE_KEY))
+    P.title = jf_get(TITLE_KEY)
+    P.subtitle = jf_get(SUBTITLE_KEY)
+    if (mp.get_property_number("duration", 0) or 0) > 0 then
+      S.ready = true
+      P.pos = mp.get_property_number("time-pos", P.pos) or P.pos
+      P.dur = mp.get_property_number("duration", P.dur) or P.dur
+      animate_hud(true)
+      schedule_hide()
+    else
+      schedule_draw(true)
+      ensure_spin()
+    end
+  end
+end)
+
+-- Initial palette sync & loading screen (or mid-playback) boot.
+P.lua_enabled = jf_get(LUA_ENABLED_KEY) ~= "0"
 apply_palette_raw(jf_get(PALETTE_KEY))
 P.title = jf_get(TITLE_KEY)
 P.subtitle = jf_get(SUBTITLE_KEY)
-schedule_draw(true)
-ensure_spin()
+if P.lua_enabled then
+  if (mp.get_property_number("duration", 0) or 0) > 0 then
+    S.ready = true
+    P.pos = mp.get_property_number("time-pos", 0) or 0
+    P.dur = mp.get_property_number("duration", 0) or 0
+    animate_hud(true)
+    schedule_hide()
+  else
+    schedule_draw(true)
+    ensure_spin()
+  end
+end

@@ -21,6 +21,11 @@ describe('themes', () => {
     assert.equal(themeById('nonexistent').id, THEMES[0].id);
   });
 
+  it('defaults to the Mono theme', () => {
+    assert.equal(DEFAULT_THEME, 'mono');
+    assert.equal(themeById('mono').name, 'Mono');
+  });
+
   it('serializes palette to 8 comma-separated hex strings', () => {
     const serialized = paletteString(themeById('lime'));
     const parts = serialized.split(',');
