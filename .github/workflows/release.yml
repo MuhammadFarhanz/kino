@@ -152,6 +152,28 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: npm run tauri build -- --bundles deb,rpm,appimage
 
+      - name: Bundle libmpv into AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.prepare.outputs.version }}"
+          APPDIR="src-tauri/target/release/bundle/appimage/Kino.AppDir"
+          LINUXDEPLOY=$(find "$HOME/.cache/tauri" -maxdepth 2 -type f -name 'linuxdeploy-*x86_64.AppImage' | head -n 1)
+          PLUGIN_APPIMAGE=$(find "$HOME/.cache/tauri" -maxdepth 2 -type f -name 'linuxdeploy-plugin-appimage*.AppImage' | head -n 1)
+          LIBMPV=$(ldconfig -p | awk '/libmpv\.so\./ {print $NF; exit}')
+          if [ -z "$LINUXDEPLOY" ] || [ -z "$PLUGIN_APPIMAGE" ] || [ -z "$LIBMPV" ] || [ ! -f "$LIBMPV" ]; then
+            echo "Missing tool or libmpv: LINUXDEPLOY=${LINUXDEPLOY} PLUGIN=${PLUGIN_APPIMAGE} LIBMPV=${LIBMPV}" >&2
+            exit 1
+          fi
+          echo "Bundling ${LIBMPV} into ${APPDIR}"
+          "$LINUXDEPLOY" --appdir "$APPDIR" --library "$LIBMPV"
+          ls -lh "$APPDIR/usr/lib/"*mpv*
+          rm -f src-tauri/target/release/bundle/appimage/*.AppImage
+          OUTPUT="src-tauri/target/release/bundle/appimage/Kino_${VERSION}_amd64.AppImage" \
+            "$PLUGIN_APPIMAGE" --appdir "$APPDIR"
+          ls -lh src-tauri/target/release/bundle/appimage/*.AppImage
+
       - name: Package portable tarball (.tar.gz)
         run: |
           VERSION="${{ needs.prepare.outputs.version }}"
@@ -281,8 +303,8 @@ jobs:
               flatpak install --user ./Kino-*-x86_64.flatpak
               ```
             - **Ubuntu / Debian / Mint / Pop!_OS:** Download `*.deb` and install with `sudo apt install ./kino_*.deb`
-            - **Fedora / openSUSE / RHEL:** Download `*.rpm` and install with `sudo dnf install ./kino-*.rpm`
-            - **Portable (Any Distro):** Download `*.AppImage`, `chmod +x`, and run (requires system `libmpv2` / `mpv-libs` / `mpv`)
+            - **Fedora / openSUSE / RHEL:** Download `*.rpm` and install with `sudo dnf install ./kino-*.rpm` (or `sudo zypper install ./kino-*.rpm`)
+            - **Portable (Any Distro — bundles `libmpv`):** Download `*.AppImage`, `chmod +x`, and run
             - **Arch Linux:** Use [`packaging/arch/PKGBUILD`](https://github.com/MuhammadFarhanz/kino/blob/main/packaging/arch/PKGBUILD) or download the `.tar.gz` archive
           files: |
             release-assets/*

@@ -47,9 +47,9 @@
       },
       "rpm": {
         "depends": [
-          "mpv-libs",
-          "sqlite-libs",
-          "dbus-libs"
+          "libmpv.so.2()(64bit)",
+          "libsqlite3.so.0()(64bit)",
+          "libdbus-1.so.3()(64bit)"
         ]
       },
       "appimage": {

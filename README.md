@@ -32,16 +32,16 @@ Download the latest release from the [GitHub Releases](https://github.com/Muhamm
   ```sh
   sudo dnf install ./kino-*.x86_64.rpm
   ```
-  *(On Fedora, enable [RPM Fusion](https://rpmfusion.org/) for `mpv-libs` and full codec support, or use the Flatpak release.)*
+  *(On openSUSE: `sudo zypper install ./kino-*.x86_64.rpm`. On Fedora, `mpv-libs` is installed automatically from the default repo; enable [RPM Fusion](https://rpmfusion.org/) or use the Flatpak if you need patent-encumbered codecs like HEVC/H.265.)*
 - **Arch Linux / EndeavourOS / CachyOS:**
   ```sh
   cd packaging/arch && makepkg -si
   ```
-- **Portable (`AppImage`):**
+- **Portable (`AppImage`, bundles `libmpv`):**
   ```sh
   chmod +x Kino_*.AppImage && ./Kino_*.AppImage
   ```
-  Requires system `libmpv` (`libmpv2`, `mpv-libs`, or `mpv`). Override the library path with `KINO_LIBMPV_PATH=/path/to/libmpv.so.2` if needed (e.g. on NixOS).
+  Override the library path with `KINO_LIBMPV_PATH=/path/to/libmpv.so.2` if you prefer a system `libmpv`.
 
 ## Building from Source
 

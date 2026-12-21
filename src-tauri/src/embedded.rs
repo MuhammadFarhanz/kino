@@ -374,10 +374,16 @@ pub(crate) fn load_api() -> Result<&'static Api, String> {
     }
 }
 
-fn libmpv_candidates(override_path: Option<&str>) -> Vec<String> {
-    let mut candidates = Vec::with_capacity(4);
+fn libmpv_candidates(override_path: Option<&str>, appdir: Option<&str>) -> Vec<String> {
+    let mut candidates = Vec::with_capacity(7);
     if let Some(path) = override_path.map(str::trim).filter(|p| !p.is_empty()) {
         candidates.push(path.to_string());
+    }
+    if let Some(dir) = appdir.map(str::trim).filter(|p| !p.is_empty()) {
+        let base = dir.trim_end_matches('/');
+        for name in ["libmpv.so.2", "libmpv.so.1", "libmpv.so"] {
+            candidates.push(format!("{base}/usr/lib/{name}"));
+        }
     }
     for name in ["libmpv.so.2", "libmpv.so.1", "libmpv.so"] {
         candidates.push(name.to_string());
@@ -388,7 +394,8 @@ fn libmpv_candidates(override_path: Option<&str>) -> Vec<String> {
 unsafe fn open_library() -> Result<Api, String> {
     let mut last_error = String::new();
     let override_path = std::env::var("KINO_LIBMPV_PATH").ok();
-    for name in libmpv_candidates(override_path.as_deref()) {
+    let appdir = std::env::var("APPDIR").ok();
+    for name in libmpv_candidates(override_path.as_deref(), appdir.as_deref()) {
         let Ok(c_name) = CString::new(name.as_str()) else { continue };
         let lib = libc::dlopen(c_name.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
         if lib.is_null() {
@@ -2267,21 +2274,24 @@ mod tests {
     #[test]
     fn libmpv_candidates_default_order() {
         assert_eq!(
-            libmpv_candidates(None),
+            libmpv_candidates(None, None),
             vec!["libmpv.so.2", "libmpv.so.1", "libmpv.so"]
         );
         assert_eq!(
-            libmpv_candidates(Some("   ")),
+            libmpv_candidates(Some("   "), Some("  ")),
             vec!["libmpv.so.2", "libmpv.so.1", "libmpv.so"]
         );
     }
 
     #[test]
-    fn libmpv_candidates_prepends_override() {
+    fn libmpv_candidates_prepends_override_and_appdir() {
         assert_eq!(
-            libmpv_candidates(Some("/custom/libmpv.so.2")),
+            libmpv_candidates(Some("/custom/libmpv.so.2"), Some("/tmp/.mount_Kino/")),
             vec![
                 "/custom/libmpv.so.2",
+                "/tmp/.mount_Kino/usr/lib/libmpv.so.2",
+                "/tmp/.mount_Kino/usr/lib/libmpv.so.1",
+                "/tmp/.mount_Kino/usr/lib/libmpv.so",
                 "libmpv.so.2",
                 "libmpv.so.1",
                 "libmpv.so"
