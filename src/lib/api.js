@@ -2,7 +2,7 @@ import { deviceProfile, MAX_BITRATE } from './device.js';
 import { alternateServerUrl, getDeviceId, normalizeServerUrl } from './session.js';
 
 export const CLIENT_NAME = 'Kino';
-export const CLIENT_VERSION = '0.2.1';
+export const CLIENT_VERSION = '0.2.2';
 
 function authHeader(deviceId, token) {
   const parts = [
