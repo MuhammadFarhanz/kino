@@ -2,41 +2,118 @@ name: Release Linux
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
+      - 'screenshots/**'
   workflow_dispatch:
     inputs:
+      bump:
+        description: 'Version bump type'
+        required: false
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - none
       tag:
-        description: 'Release tag (defaults to v<package.json version>)'
+        description: 'Explicit release tag (only used when bump is none)'
         required: false
         default: ''
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  build-linux-native:
-    name: Build DEB, RPM, AppImage & Tarball
-    runs-on: ubuntu-22.04
+  prepare:
+    name: Prepare Version & Tag
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'push' ||
+      startsWith(github.ref, 'refs/tags/') ||
+      !startsWith(github.event.head_commit.message, 'chore(release):')
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
+      ref: ${{ steps.meta.outputs.ref }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Resolve version and tag
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Determine version and tag
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          VERSION=$(node -p "require('./package.json').version")
-          if [ "${{ github.event_name }}" = "push" ]; then
-            TAG="${GITHUB_REF_NAME}"
-          elif [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-          else
-            TAG="v${VERSION}"
+          set -euo pipefail
+          SHOULD_BUMP="false"
+          BUMP_KIND="patch"
+
+          if [ "$EVENT_NAME" = "push" ] && [[ "$REF" == refs/heads/* ]]; then
+            SHOULD_BUMP="true"
+            BUMP_KIND=$(node -e "import('./scripts/bump-version.mjs').then(m => console.log(m.detectBumpFromMessage(process.env.HEAD_MSG || '')))")
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${INPUT_BUMP:-patch}" != "none" ]; then
+            SHOULD_BUMP="true"
+            BUMP_KIND="${INPUT_BUMP:-patch}"
           fi
+
+          if [ "$SHOULD_BUMP" = "true" ]; then
+            npm ci
+            npm test
+            VERSION=$(node scripts/bump-version.mjs "$BUMP_KIND")
+            TAG="v${VERSION}"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock src/lib/api.js packaging/arch/PKGBUILD packaging/linux/dev.freebuff.kino.metainfo.xml
+            git commit -m "chore(release): ${TAG} [skip ci]"
+            git tag "$TAG"
+            git push origin HEAD:main
+            git push origin "$TAG"
+            TARGET_REF=$(git rev-parse HEAD)
+          else
+            VERSION=$(node -p "require('./package.json').version")
+            if [[ "$REF" == refs/tags/* ]]; then
+              TAG="$REF_NAME"
+            elif [ -n "${INPUT_TAG:-}" ]; then
+              TAG="$INPUT_TAG"
+            else
+              TAG="v${VERSION}"
+            fi
+            TARGET_REF="$HEAD_SHA"
+          fi
+
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "ref=${TARGET_REF}" >> "$GITHUB_OUTPUT"
+
+  build-linux-native:
+    name: Build DEB, RPM, AppImage & Tarball
+    needs: prepare
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
 
       - name: Install Linux build dependencies
         run: |
@@ -77,7 +154,7 @@ jobs:
 
       - name: Package portable tarball (.tar.gz)
         run: |
-          VERSION="${{ steps.meta.outputs.version }}"
+          VERSION="${{ needs.prepare.outputs.version }}"
           STAGE="kino-${VERSION}-linux-x86_64"
           mkdir -p "${STAGE}/icons"
           cp src-tauri/target/release/kino "${STAGE}/kino"
@@ -110,10 +187,12 @@ jobs:
 
   build-flatpak:
     name: Build Flatpak Bundle
-    needs: build-linux-native
+    needs: [prepare, build-linux-native]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -143,7 +222,7 @@ jobs:
 
       - name: Build Flatpak and export single-file bundle
         run: |
-          VERSION="${{ needs.build-linux-native.outputs.version }}"
+          VERSION="${{ needs.prepare.outputs.version }}"
           flatpak-builder \
             --user \
             --force-clean \
@@ -165,10 +244,12 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-linux-native, build-flatpak]
+    needs: [prepare, build-linux-native, build-flatpak]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -189,8 +270,8 @@ jobs:
       - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.build-linux-native.outputs.tag }}
-          name: Kino ${{ needs.build-linux-native.outputs.tag }}
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Kino ${{ needs.prepare.outputs.tag }}
           generate_release_notes: true
           body: |
             ## Linux Downloads
