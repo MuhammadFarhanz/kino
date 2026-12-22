@@ -2,16 +2,12 @@ name: Release Linux, macOS & Windows
 
 on:
   push:
-    branches:
-      - main
-    paths-ignore:
-      - 'README.md'
-      - 'docs/**'
-      - 'screenshots/**'
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       bump:
-        description: 'Version bump type'
+        description: 'Version bump type (use "none" to rebuild/attach to an existing tag)'
         required: false
         default: 'patch'
         type: choice
@@ -21,9 +17,24 @@ on:
           - major
           - none
       tag:
-        description: 'Explicit release tag (only used when bump is none)'
+        description: 'Explicit release tag (only used when bump is none, e.g. v0.2.5)'
         required: false
         default: ''
+      build_linux:
+        description: 'Build Linux bundles (DEB, RPM, AppImage, Flatpak)'
+        required: false
+        default: true
+        type: boolean
+      build_macos:
+        description: 'Build macOS DMGs (Apple Silicon + Intel)'
+        required: false
+        default: true
+        type: boolean
+      build_windows:
+        description: 'Build Windows installers & portable ZIPs (x64 + ARM64)'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -109,6 +120,7 @@ jobs:
   build-linux-native:
     name: Build DEB, RPM, AppImage & Tarball
     needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.build_linux
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -144,8 +156,8 @@ jobs:
       - name: Install JS dependencies
         run: npm ci
 
-      - name: Run unit tests
-        run: npm run test:all
+      - name: Run Rust unit tests
+        run: npm run test:rust
 
       - name: Build Tauri Linux bundles (.deb, .rpm, .AppImage)
         env:
@@ -210,6 +222,7 @@ jobs:
   build-flatpak:
     name: Build Flatpak Bundle
     needs: [prepare, build-linux-native]
+    if: github.event_name != 'workflow_dispatch' || inputs.build_linux
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -267,6 +280,7 @@ jobs:
   build-macos:
     name: Build macOS DMG (${{ matrix.label }})
     needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.build_macos
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -302,9 +316,9 @@ jobs:
       - name: Install JS dependencies
         run: npm ci
 
-      - name: Run unit tests
+      - name: Run Rust unit tests
         if: matrix.arch == 'aarch64'
-        run: npm run test:all
+        run: npm run test:rust
 
       - name: Build Tauri macOS app bundle (${{ matrix.target }})
         run: npm run tauri build -- --bundles app --target ${{ matrix.target }}
@@ -330,6 +344,7 @@ jobs:
   build-windows:
     name: Build Windows (${{ matrix.label }})
     needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.build_windows
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -368,8 +383,8 @@ jobs:
       - name: Install JS dependencies
         run: npm ci
 
-      - name: Run unit tests
-        run: npm run test:all
+      - name: Run Rust unit tests
+        run: npm run test:rust
 
       - name: Fetch self-contained libmpv-2.dll (${{ matrix.arch }})
         shell: pwsh
@@ -412,6 +427,11 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [prepare, build-linux-native, build-flatpak, build-macos, build-windows]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -419,31 +439,37 @@ jobs:
           ref: ${{ needs.prepare.outputs.ref }}
 
       - uses: actions/download-artifact@v4
+        if: needs.build-linux-native.result == 'success'
         with:
           name: linux-native-bundles
           path: release-assets
 
       - uses: actions/download-artifact@v4
+        if: needs.build-flatpak.result == 'success'
         with:
           name: linux-flatpak-bundle
           path: release-assets
 
       - uses: actions/download-artifact@v4
+        if: needs.build-macos.result == 'success'
         with:
           name: macos-bundle-aarch64
           path: release-assets
 
       - uses: actions/download-artifact@v4
+        if: needs.build-macos.result == 'success'
         with:
           name: macos-bundle-x86_64
           path: release-assets
 
       - uses: actions/download-artifact@v4
+        if: needs.build-windows.result == 'success'
         with:
           name: windows-bundle-x64
           path: release-assets
 
       - uses: actions/download-artifact@v4
+        if: needs.build-windows.result == 'success'
         with:
           name: windows-bundle-arm64
           path: release-assets
@@ -451,8 +477,10 @@ jobs:
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          if [ -n "$(ls -A . 2>/dev/null)" ]; then
+            sha256sum * > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          fi
 
       - name: Publish Release
         uses: softprops/action-gh-release@v2
