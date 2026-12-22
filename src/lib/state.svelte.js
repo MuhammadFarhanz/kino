@@ -1,4 +1,6 @@
 import { clearItemProgress, setFavorite, setPlayed } from './api.js';
+import { hiddenNextUpKey, localProfileUserData } from './profileData.js';
+import { profileIdOf } from './session.js';
 
 export const HOME_SECTION_CATALOG = [
   {
@@ -77,6 +79,8 @@ export function normalizeHomeSections(raw) {
 const PREFS_KEY = 'jellyfin.prefs';
 const DEFAULT_PREFS = {
   autoplayNext: true,
+  skipIntroMode: 'button',
+  skipRecapMode: 'button',
   reduceMotion: false,
   hudMode: 'svelte',
   theme: 'mono',
@@ -90,15 +94,21 @@ const DEFAULT_PREFS = {
   homeSections: defaultHomeSections()
 };
 
-function loadPrefs() {
+let activePrefsKey = PREFS_KEY;
+
+function loadPrefsFromKey(key) {
   try {
-    const raw = localStorage.getItem(PREFS_KEY);
+    const raw = localStorage.getItem(key) ?? localStorage.getItem(PREFS_KEY);
     const merged = raw ? { ...DEFAULT_PREFS, ...JSON.parse(raw) } : { ...DEFAULT_PREFS };
     merged.homeSections = normalizeHomeSections(merged.homeSections);
     return merged;
   } catch {
     return { ...DEFAULT_PREFS, homeSections: defaultHomeSections() };
   }
+}
+
+function loadPrefs() {
+  return loadPrefsFromKey(PREFS_KEY);
 }
 
 function clone(value) {
@@ -128,19 +138,71 @@ export const library = $state({
 // merged over server items so every card updates at once.
 export const overrides = $state({});
 
+let activeProfileContext = { profileId: '', isLocalProfile: false };
+
+export function setActiveProfile(session) {
+  activeProfileContext = {
+    profileId: profileIdOf(session),
+    isLocalProfile: Boolean(session?.isLocalProfile)
+  };
+}
+
 export function withUserData(item) {
   if (!item) return item;
   const patch = overrides[item.Id];
+  if (activeProfileContext.isLocalProfile && activeProfileContext.profileId) {
+    const localData = localProfileUserData(activeProfileContext.profileId, item.Id);
+    return {
+      ...item,
+      UserData: patch ? { ...localData, ...patch } : localData
+    };
+  }
   if (!patch) return item;
   return { ...item, UserData: { ...(item.UserData ?? {}), ...patch } };
 }
 
 export function savePrefs() {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(ui.prefs));
+    const serialized = JSON.stringify(ui.prefs);
+    localStorage.setItem(activePrefsKey, serialized);
+    // Keep legacy key synced so the separate HUD window always reads active profile skip prefs.
+    if (activePrefsKey !== PREFS_KEY) {
+      localStorage.setItem(PREFS_KEY, serialized);
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('kino:prefs-updated'));
+    }
   } catch {
     /* storage unavailable */
   }
+}
+
+export function loadProfilePrefs(profileId) {
+  activePrefsKey = profileId ? `${PREFS_KEY}:${profileId}` : PREFS_KEY;
+  ui.prefs = loadPrefsFromKey(activePrefsKey);
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(ui.prefs));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('kino:prefs-updated'));
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+export function resetSessionState() {
+  library.views = [];
+  library.loading = false;
+  library.error = '';
+  library.loadedFor = null;
+  for (const key of Object.keys(overrides)) {
+    delete overrides[key];
+  }
+  ui.detail = null;
+  ui.history = [];
+  ui.route = { name: 'home' };
+  ui.sidebarOpen = false;
+  ui.refresh += 1;
 }
 
 // ----- Toasts ---------------------------------------------------------------
@@ -214,7 +276,7 @@ export async function toggleFavorite(session, rawItem) {
   );
   if (next) ui.refresh++;
   try {
-    await setFavorite(session, item.Id, next);
+    await setFavorite(session, item.Id, next, rawItem);
   } catch (err) {
     if (prev) overrides[item.Id] = prev;
     else delete overrides[item.Id];
@@ -233,7 +295,7 @@ export async function togglePlayed(session, rawItem) {
   };
   notify(next ? `Marked “${item.Name}” as watched` : `Marked “${item.Name}” as unwatched`, 'success');
   try {
-    await setPlayed(session, item.Id, next);
+    await setPlayed(session, item.Id, next, rawItem);
     ui.refresh++;
   } catch (err) {
     if (prev) overrides[item.Id] = prev;
@@ -262,14 +324,16 @@ export async function removeFromContinueWatching(session, rawItem) {
   }
 }
 
-function nextUpStorageKey(userId) {
-  return `jellyfin.hiddenNextUp:${userId}`;
+function nextUpStorageKey(profileKey) {
+  return hiddenNextUpKey(profileKey);
 }
 
-export function loadHiddenNextUp(userId) {
-  if (!userId) return new Set();
+export function loadHiddenNextUp(profileKey) {
+  if (!profileKey) return new Set();
   try {
-    const raw = localStorage.getItem(nextUpStorageKey(userId));
+    const raw =
+      localStorage.getItem(nextUpStorageKey(profileKey)) ??
+      localStorage.getItem(`jellyfin.hiddenNextUp:${profileKey}`);
     const parsed = raw ? JSON.parse(raw) : [];
     return new Set(Array.isArray(parsed) ? parsed : []);
   } catch {
@@ -277,24 +341,24 @@ export function loadHiddenNextUp(userId) {
   }
 }
 
-export function hideNextUpSeries(userId, key) {
-  if (!userId || !key) return new Set();
-  const set = loadHiddenNextUp(userId);
+export function hideNextUpSeries(profileKey, key) {
+  if (!profileKey || !key) return new Set();
+  const set = loadHiddenNextUp(profileKey);
   set.add(key);
   try {
-    localStorage.setItem(nextUpStorageKey(userId), JSON.stringify([...set]));
+    localStorage.setItem(nextUpStorageKey(profileKey), JSON.stringify([...set]));
   } catch {
     /* storage unavailable */
   }
   return set;
 }
 
-export function unhideNextUpSeries(userId, key) {
-  if (!userId || !key) return;
-  const set = loadHiddenNextUp(userId);
+export function unhideNextUpSeries(profileKey, key) {
+  if (!profileKey || !key) return;
+  const set = loadHiddenNextUp(profileKey);
   if (!set.delete(key)) return;
   try {
-    localStorage.setItem(nextUpStorageKey(userId), JSON.stringify([...set]));
+    localStorage.setItem(nextUpStorageKey(profileKey), JSON.stringify([...set]));
   } catch {
     /* storage unavailable */
   }

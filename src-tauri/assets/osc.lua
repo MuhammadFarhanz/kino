@@ -650,6 +650,8 @@ local function segment_at_time(t)
     if t >= seg.start and t <= seg["end"] then
       if seg.kind == "intro" or seg.kind == "opening" then return "Intro"
       elseif seg.kind == "recap" then return "Recap"
+      elseif seg.kind == "commercial" then return "Ad"
+      elseif seg.kind == "preview" then return "Preview"
       elseif seg.kind == "outro" or seg.kind == "credits" or seg.kind == "ending" then return "Credits"
       end
     end
@@ -823,6 +825,13 @@ local function skip_info()
         return { label = "Skip Recap", target = seg["end"], kind = "skip" }
       elseif seg.kind == "intro" or seg.kind == "opening" then
         return { label = "Skip Intro", target = seg["end"], kind = "skip" }
+      elseif seg.kind == "commercial" then
+        return { label = "Skip Ad", target = seg["end"], kind = "skip" }
+      elseif seg.kind == "preview" then
+        return { label = "Skip Preview", target = seg["end"], kind = "skip" }
+      elseif (seg.kind == "outro" or seg.kind == "credits" or seg.kind == "ending")
+        and not P.has_next and P.dur > 0 and seg["end"] < P.dur - 5 then
+        return { label = "Skip Credits", target = seg["end"], kind = "skip" }
       end
     end
   end

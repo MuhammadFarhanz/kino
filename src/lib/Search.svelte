@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import { searchItems } from './api.js';
   import { ui, library, navigate } from './state.svelte.js';
+  import { profileIdOf } from './session.js';
+  import { recentSearchesKey } from './profileData.js';
   import Icon from './Icon.svelte';
   import Button from './ui/Button.svelte';
   import Input from './ui/Input.svelte';
@@ -52,12 +54,14 @@
   let recents = $state(loadRecents());
 
   function recentsKey() {
-    return `jellyfin.recentSearches:${session.userId}`;
+    return recentSearchesKey(profileIdOf(session));
   }
 
   function loadRecents() {
     try {
-      const raw = localStorage.getItem(`jellyfin.recentSearches:${session.userId}`);
+      const raw =
+        localStorage.getItem(recentsKey()) ??
+        (!session?.isLocalProfile ? localStorage.getItem(`jellyfin.recentSearches:${session.userId}`) : null);
       return raw ? JSON.parse(raw) : [];
     } catch {
       return [];

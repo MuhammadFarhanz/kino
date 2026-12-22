@@ -3,12 +3,21 @@
   import { library, ui, navigate, back, savePrefs, notify } from './state.svelte.js';
   import { THEMES, themeById } from './themes.js';
   import { hostOf } from './format.js';
+  import { profileIdOf, serverTypeLabel } from './session.js';
   import { cn } from './utils.js';
   import Icon from './Icon.svelte';
   import Button from './ui/Button.svelte';
   import Input from './ui/Input.svelte';
 
-  let { session, onlogout, overlay = false, mobileOnly = false } = $props();
+  let {
+    session,
+    profiles = [],
+    onlogout,
+    onswitchprofile = null,
+    onopenprofiles = null,
+    overlay = false,
+    mobileOnly = false
+  } = $props();
 
   let input = $state(null);
   let searchOpen = $state(false);
@@ -501,6 +510,19 @@
       </button>
     {/if}
 
+    <!-- Switch Profile (Netflix-style) -->
+    {#if session && onopenprofiles}
+      <button
+        type="button"
+        class={iconBtnClass(false)}
+        onclick={onopenprofiles}
+        aria-label="Switch Profile"
+        title="Switch Profile"
+      >
+        <Icon name="user" class="size-4" />
+      </button>
+    {/if}
+
     <!-- User Account Menu -->
     {#if session}
       <DropdownMenu.Root bind:open={userMenuOpen}>
@@ -531,9 +553,45 @@
               <p class="truncate text-xs font-medium">{session.userName}</p>
               <p class="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-muted-foreground">
                 <Icon name="server" class="size-3 shrink-0" />
-                <span class="truncate">{hostOf(session.server)}</span>
+                <span class="truncate">{serverTypeLabel(session.type)} · {hostOf(session.server)}</span>
               </p>
             </div>
+            {#if profiles.length > 1 && onswitchprofile}
+              <DropdownMenu.Separator class="-mx-1 my-1 h-px bg-border" />
+              <div class="px-2 py-1 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
+                Switch profile
+              </div>
+              {#each profiles as prof (profileIdOf(prof))}
+                {@const isCurrent = profileIdOf(prof) === profileIdOf(session)}
+                <DropdownMenu.Item
+                  onSelect={() => onswitchprofile(profileIdOf(prof))}
+                  class="relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-[13px] outline-none select-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
+                >
+                  <span class="grid size-5 shrink-0 place-items-center rounded-sm bg-primary/15 text-[10px] font-semibold text-primary">
+                    {(prof.userName || 'K').slice(0, 1).toUpperCase()}
+                  </span>
+                  <span class="min-w-0 flex-1 truncate">
+                    <span class="block truncate text-xs font-medium">{prof.userName}</span>
+                    <span class="block truncate text-[10px] text-muted-foreground">
+                      {serverTypeLabel(prof.type)} · {hostOf(prof.server)}
+                    </span>
+                  </span>
+                  {#if isCurrent}
+                    <Icon name="check" class="size-3.5 shrink-0 text-primary" />
+                  {/if}
+                </DropdownMenu.Item>
+              {/each}
+            {/if}
+            {#if onopenprofiles}
+              <DropdownMenu.Separator class="-mx-1 my-1 h-px bg-border" />
+              <DropdownMenu.Item
+                onSelect={onopenprofiles}
+                class="relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-[13px] outline-none select-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
+              >
+                <Icon name="user" class="size-4" />
+                <span>Switch Profile</span>
+              </DropdownMenu.Item>
+            {/if}
             <DropdownMenu.Separator class="-mx-1 my-1 h-px bg-border" />
             <DropdownMenu.Item
               onSelect={() => navigate({ name: 'mylist' }, { reset: true })}

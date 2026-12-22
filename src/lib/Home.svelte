@@ -18,6 +18,7 @@
   } from './state.svelte.js';
   import { startPlayback } from './playback.svelte.js';
   import { itemMeta, progressPercent, remainingText } from './format.js';
+  import { profileIdOf } from './session.js';
   import { cn } from './utils.js';
   import Icon from './Icon.svelte';
   import Button from './ui/Button.svelte';
@@ -95,7 +96,7 @@
 
   function handleRemoveNextUp(item) {
     const key = item.SeriesId || item.Id;
-    hiddenNextUp = hideNextUpSeries(session?.userId, key);
+    hiddenNextUp = hideNextUpSeries(profileIdOf(session), key);
     const label = item.SeriesName || item.Name;
     notify(`Removed “${label}” from Next Up`, 'info');
   }
@@ -143,7 +144,7 @@
     const tick = ui.refresh;
     const s = session;
     if (!s) return;
-    hiddenNextUp = loadHiddenNextUp(s.userId);
+    hiddenNextUp = loadHiddenNextUp(profileIdOf(s));
     void tick;
     load();
   });

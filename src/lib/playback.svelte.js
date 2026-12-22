@@ -3,6 +3,7 @@ import {
   backdropUrl,
   getPlayback,
   getSeriesEpisodes,
+  imageUrl,
   reportPlaybackStart,
   reportPlaybackProgress,
   reportPlaybackStopped
@@ -11,6 +12,8 @@ import { ui, notify, recordProgress, savePrefs, unhideNextUpSeries } from './sta
 import { episodeCode } from './format.js';
 import { themeById, paletteString } from './themes.js';
 import { searchSubtitles } from './subtitles.js';
+import { profileIdOf } from './session.js';
+import { localProfileUserData } from './profileData.js';
 
 export const player = $state({
   starting: false,
@@ -22,6 +25,7 @@ export const player = $state({
 
 let session = null;
 let activePlayback = null;
+let transitioningNext = false;
 let startSeq = 0;
 let closeSeq = 0;
 
@@ -56,9 +60,10 @@ function nextEpisodeMeta(nextItem) {
   return { title, subtitle };
 }
 
-function resolveNextInList(list, item) {
+export function resolveNextInList(list, item) {
   let queue = Array.isArray(list) && list.length > 0 ? list : [item];
-  let index = queue.findIndex((entry) => entry.Id === item.Id);
+  const targetId = String(item?.Id ?? '');
+  let index = queue.findIndex((entry) => String(entry?.Id ?? '') === targetId);
   if (index < 0) {
     queue = [item, ...queue];
     index = 0;
@@ -76,7 +81,9 @@ function finalizePlayback(current, posSec, durSec, started) {
     wasPlayed: current.wasPlayed,
     refresh: false
   });
-  Promise.resolve(reportPlaybackStopped(session, { ...current, positionTicks })).finally(() => {
+  Promise.resolve(
+    reportPlaybackStopped(session, { ...current, positionTicks, completed })
+  ).finally(() => {
     ui.refresh++;
   });
   return { completed };
@@ -107,7 +114,7 @@ export async function initPlayback(nextSession) {
   });
 
   const offProgress = await listen('player-progress', (event) => {
-    if (!activePlayback || !Array.isArray(event.payload)) return;
+    if (!activePlayback || transitioningNext || !Array.isArray(event.payload)) return;
     const [posSec, , isPaused] = event.payload;
     const positionTicks = Math.max(0, Math.floor((posSec ?? 0) * 10_000_000));
     reportPlaybackProgress(session, { ...activePlayback, positionTicks, isPaused });
@@ -116,7 +123,8 @@ export async function initPlayback(nextSession) {
   // Seamless in-place next-episode transition: keep mpv alive and hot-swap `loadfile`.
   const offNextRequested = await listen('player-next-requested', (event) => {
     const current = activePlayback;
-    if (!current) return;
+    if (!current || transitioningNext) return;
+    transitioningNext = true;
     const [posSec = 0, durSec = 0, started = true] = Array.isArray(event.payload)
       ? event.payload
       : [];
@@ -126,6 +134,7 @@ export async function initPlayback(nextSession) {
     if (next) {
       startPlayback(session, next, current.queue, { reuse: true });
     } else {
+      transitioningNext = false;
       stopPlayback();
     }
   });
@@ -134,6 +143,7 @@ export async function initPlayback(nextSession) {
     closeSeq++;
     const current = activePlayback;
     activePlayback = null;
+    transitioningNext = false;
     player.embedded = false;
     player.standalone = false;
     player.starting = false;
@@ -212,10 +222,10 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
 
   const my = ++startSeq;
   const item = rawItem;
-  unhideNextUpSeries(s.userId, item.SeriesId || item.Id);
+  unhideNextUpSeries(profileIdOf(s), item.SeriesId || item.Id);
+  player.backdrop = backdropUrl(s, item, 1400);
   if (!reuse) {
     player.starting = true;
-    player.backdrop = backdropUrl(s, item, 1400);
   }
   player.item = item;
 
@@ -223,9 +233,14 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
     let resolvedQueue = Array.isArray(queue) && queue.length > 0 ? queue : null;
     let episodesPromise = null;
 
-    // Kick off series episode fetch in parallel so it never delays PlaybackInfo
-    // or video startup. If it resolves later, we push next-episode metadata live.
-    if (!resolvedQueue && item.Type === 'Episode' && item.SeriesId) {
+    // Kick off full series episode fetch in parallel whenever we don't have a
+    // queue yet, or when the current item sits at the end of a partial (single-season)
+    // queue so season boundaries still have a Next Episode.
+    const needsSeriesQueue =
+      item.Type === 'Episode' &&
+      Boolean(item.SeriesId) &&
+      (!resolvedQueue || !resolveNextInList(resolvedQueue, item).nextItem);
+    if (needsSeriesQueue) {
       episodesPromise = getSeriesEpisodes(s, item.SeriesId)
         .then((episodes) => {
           if (Array.isArray(episodes) && episodes.length > 0) {
@@ -243,9 +258,11 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
     const { queue: list, nextItem } = resolveNextInList(resolvedQueue, item);
     const nextMeta = nextEpisodeMeta(nextItem);
 
-    let startSeconds = item.UserData?.PlaybackPositionTicks
-      ? item.UserData.PlaybackPositionTicks / 10_000_000
-      : 0;
+    const localUserData = s.isLocalProfile ? localProfileUserData(profileIdOf(s), item.Id) : null;
+    const savedTicks = s.isLocalProfile
+      ? (localUserData?.PlaybackPositionTicks ?? 0)
+      : (item.UserData?.PlaybackPositionTicks ?? 0);
+    let startSeconds = savedTicks ? savedTicks / 10_000_000 : 0;
     if (item.RunTimeTicks && startSeconds * 10_000_000 > item.RunTimeTicks * 0.97) {
       startSeconds = 0;
     }
@@ -255,9 +272,7 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
     const theme = ui.prefs.theme ?? 'mono';
     const hudMode = ui.prefs.hudMode === 'lua' ? 'lua' : 'svelte';
     const closeMark = closeSeq;
-    const poster = item.SeriesId
-      ? `${s.server}/Items/${item.SeriesId}/Images/Primary?maxWidth=256&quality=80`
-      : `${s.server}/Items/${item.Id}/Images/Primary?maxWidth=256&quality=80`;
+    const poster = imageUrl(s, item, 256, 384) ?? '';
 
     await invoke('play', {
       url: playback.url,
@@ -293,15 +308,20 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
     }
     if (!reuse && closeSeq !== closeMark) return;
 
+    transitioningNext = false;
     activePlayback = {
+      item,
       itemId: item.Id,
       mediaSourceId: playback.mediaSourceId,
       playSessionId: playback.playSessionId,
       method: playback.method,
+      durationTicks: item.RunTimeTicks ?? 0,
       nextItem,
       queue: list,
       title: item.Name ?? '',
-      wasPlayed: Boolean(item.UserData?.Played)
+      wasPlayed: s.isLocalProfile
+        ? Boolean(localUserData?.Played)
+        : Boolean(item.UserData?.Played)
     };
 
     // If the episode queue finishes after playback started, patch the live player.
@@ -328,6 +348,7 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
     }
   } catch (err) {
     if (my !== startSeq) return;
+    transitioningNext = false;
     if (reuse) {
       invoke('stop_playback').catch(() => {});
     }
@@ -343,6 +364,7 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
 
 export async function stopPlayback() {
   const wasStarting = player.starting;
+  transitioningNext = false;
   startSeq++;
   if (wasStarting) {
     activePlayback = null;

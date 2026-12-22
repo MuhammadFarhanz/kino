@@ -12,7 +12,8 @@
     requestSearchFocus
   } from './state.svelte.js';
   import { invoke, isTauri } from './tauri.js';
-  import { player, initPlayback, startPlayback, stopPlayback } from './playback.svelte.js';
+    import { player, initPlayback, startPlayback, stopPlayback } from './playback.svelte.js';
+  import { profileIdOf } from './session.js';
   import { startSocket, stopSocket, playerCommand, playstateToCommand } from './socket.js';
   import Sidebar from './Sidebar.svelte';
   import TopBar from './TopBar.svelte';
@@ -26,7 +27,14 @@
   import Settings from './Settings.svelte';
   import DetailModal from './DetailModal.svelte';
 
-  let { session, onlogout } = $props();
+  let {
+    session,
+    profiles = [],
+    onlogout,
+    onswitchprofile = null,
+    onopenprofiles = null,
+    onremoveprofile = null
+  } = $props();
 
   let mainEl = $state(null);
   let quickSearchOpen = $state(false);
@@ -170,7 +178,7 @@
     const s = session;
     library.loading = true;
     library.error = '';
-    const key = `views:${s.userId}`;
+    const key = `views:${profileIdOf(s)}`;
     const saved = await cacheGet(key);
     if (saved?.Items?.length) library.views = saved.Items;
     try {
@@ -442,12 +450,22 @@
     ></button>
   {/if}
 
-  <Sidebar drawerOnly={(ui.prefs.navLayout ?? 'sidebar') === 'navbar'} {session} {onlogout} />
+  <Sidebar
+    drawerOnly={(ui.prefs.navLayout ?? 'sidebar') === 'navbar'}
+    {session}
+    {profiles}
+    {onlogout}
+    {onswitchprofile}
+    {onopenprofiles}
+  />
 
   <div class="relative flex min-w-0 flex-1 flex-col">
     <TopBar
       {session}
+      {profiles}
       {onlogout}
+      {onswitchprofile}
+      {onopenprofiles}
       overlay={ui.route.name === 'home' && isSidebarLayout}
       mobileOnly={isSidebarLayout}
     />
@@ -527,7 +545,14 @@
           <Person {session} route={ui.route} />
         {/key}
       {:else if ui.route.name === 'settings'}
-        <Settings {session} {onlogout} />
+        <Settings
+          {session}
+          {profiles}
+          {onlogout}
+          {onswitchprofile}
+          {onopenprofiles}
+          {onremoveprofile}
+        />
       {:else}
         <Home {session} />
       {/if}

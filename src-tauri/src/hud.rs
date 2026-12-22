@@ -12,16 +12,20 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter};
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const HUD_LABEL: &str = "hud";
 
 static HUD_ACTIVE: AtomicBool = AtomicBool::new(false);
 static HUD_CONTROLS_VISIBLE: AtomicBool = AtomicBool::new(true);
 static HUD_INLINE: AtomicBool = AtomicBool::new(false);
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 static MAIN_HOOKED: AtomicBool = AtomicBool::new(false);
 static SNAPSHOT: Mutex<HudSnapshot> = Mutex::new(HudSnapshot::empty());
 
@@ -50,29 +54,36 @@ pub fn set_cursor_hidden(app: &AppHandle, hidden: bool) {
         crate::waygl::set_cursor_hidden(app, hidden);
         return;
     }
-    let app_clone = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        use gtk::prelude::*;
+    #[cfg(target_os = "windows")]
+    {
+        crate::waygl::set_cursor_hidden(app, hidden);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            use gtk::prelude::*;
 
-        let Some(hud_win) = app_clone.get_webview_window(HUD_LABEL) else { return };
-        let Ok(hud_gtk) = hud_win.gtk_window() else { return };
-        let Some(root_gdk) = hud_gtk.window() else { return };
+            let Some(hud_win) = app_clone.get_webview_window(HUD_LABEL) else { return };
+            let Ok(hud_gtk) = hud_win.gtk_window() else { return };
+            let Some(root_gdk) = hud_gtk.window() else { return };
 
-        let cursor = if hidden {
-            let display = root_gdk.display();
-            gtk::gdk::Cursor::for_display(&display, gtk::gdk::CursorType::BlankCursor)
-        } else {
-            None
-        };
+            let cursor = if hidden {
+                let display = root_gdk.display();
+                gtk::gdk::Cursor::for_display(&display, gtk::gdk::CursorType::BlankCursor)
+            } else {
+                None
+            };
 
-        fn apply_recursive(win: &gtk::gdk::Window, cursor: Option<&gtk::gdk::Cursor>) {
-            win.set_cursor(cursor);
-            for child in win.children() {
-                apply_recursive(&child, cursor);
+            fn apply_recursive(win: &gtk::gdk::Window, cursor: Option<&gtk::gdk::Cursor>) {
+                win.set_cursor(cursor);
+                for child in win.children() {
+                    apply_recursive(&child, cursor);
+                }
             }
-        }
-        apply_recursive(&root_gdk, cursor.as_ref());
-    });
+            apply_recursive(&root_gdk, cursor.as_ref());
+        });
+    }
 }
 
 pub fn controls_visible() -> bool {
@@ -305,11 +316,35 @@ pub fn update_theme(app: &AppHandle, theme: String) {
     }
 }
 
+pub fn update_segments(app: &AppHandle, segments: Vec<SegmentInfo>) {
+    let updated = if let Ok(mut snap) = SNAPSHOT.lock() {
+        snap.meta.segments = segments;
+        Some(snap.meta.clone())
+    } else {
+        None
+    };
+    if let Some(meta) = updated {
+        let _ = app.emit_to(target_label(), "hud-meta", &meta);
+    }
+}
+
 pub fn publish_state(app: &AppHandle, state: HudState) {
     if let Ok(mut snap) = SNAPSHOT.lock() {
         snap.state = state.clone();
     }
     let _ = app.emit_to(target_label(), "hud-state", &state);
+}
+
+pub fn set_loading_next(app: &AppHandle, loading: bool) {
+    let updated = if let Ok(mut snap) = SNAPSHOT.lock() {
+        snap.state.loading_next = loading;
+        Some(snap.state.clone())
+    } else {
+        None
+    };
+    if let Some(state) = updated {
+        let _ = app.emit_to(target_label(), "hud-state", &state);
+    }
 }
 
 pub fn publish_tracks(app: &AppHandle, tracks: Vec<TrackInfo>) {
@@ -323,13 +358,9 @@ pub fn deliver_sub_results(app: &AppHandle, payload: &str) {
     let _ = app.emit_to(target_label(), "hud-sub-results", payload);
 }
 
-/* UNUSED (eager HUD creation in setup — moved to lazy creation on first show
-   so WebKitGTK never spawns a second WebProcess before the GTK event loop runs):
-pub fn init(app: &AppHandle) { ... }
-*/
-
 /// Ensure the transparent HUD window exists and `main` GTK signals are wired.
 /// Must be called on the GTK main thread.
+#[cfg(target_os = "linux")]
 fn ensure_hud_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(existing) = app.get_webview_window(HUD_LABEL) {
         return Some(existing);
@@ -400,7 +431,6 @@ fn ensure_hud_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
 
     // Toolbar hint prevents GNOME/Mutter from drawing a window drop shadow or
     // centering the transient HUD as a modal dialog, while keeping it above `main`.
-    // UNUSED: hud_gtk.set_type_hint(gtk::gdk::WindowTypeHint::Utility);
     hud_gtk.set_type_hint(gtk::gdk::WindowTypeHint::Toolbar);
     hud_gtk.set_gravity(gtk::gdk::Gravity::Static);
     hud_gtk.set_decorated(false);
@@ -473,6 +503,7 @@ fn ensure_hud_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     Some(hud_win)
 }
 
+#[cfg(target_os = "linux")]
 fn sync_window_geometry(app: &AppHandle) {
     use gtk::prelude::*;
 
@@ -493,7 +524,173 @@ fn sync_window_geometry(app: &AppHandle) {
     }
 }
 
-/// Show the transparent HUD layered directly over `main` (X11) or inside
+#[cfg(target_os = "windows")]
+fn main_client_screen_rect(app: &AppHandle) -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+    let main_win = app.get_webview_window("main")?;
+    let main_hwnd = main_win.hwnd().ok()?.0 as HWND;
+    if main_hwnd.is_null() {
+        return None;
+    }
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut origin = POINT { x: 0, y: 0 };
+    unsafe {
+        if GetClientRect(main_hwnd, &mut rect) == 0 {
+            return None;
+        }
+        if ClientToScreen(main_hwnd, &mut origin) == 0 {
+            return None;
+        }
+    }
+    let w = (rect.right - rect.left).max(1);
+    let h = (rect.bottom - rect.top).max(1);
+    Some((origin.x, origin.y, w, h))
+}
+
+/// Wire `main` window move/resize/close hooks on Windows at app startup so both
+/// the embedded D3D11 video host HWND and the transparent HUD stay synced in
+/// both Svelte HUD and Lua OSC modes.
+#[cfg(target_os = "windows")]
+pub fn attach_main_window_hooks(app: &AppHandle) {
+    if MAIN_HOOKED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Some(main_win) = app.get_webview_window("main") else {
+        MAIN_HOOKED.store(false, Ordering::SeqCst);
+        return;
+    };
+    let app_for_main = app.clone();
+    main_win.on_window_event(move |event| match event {
+        tauri::WindowEvent::Moved(_)
+        | tauri::WindowEvent::Resized(_)
+        | tauri::WindowEvent::ScaleFactorChanged { .. } => {
+            crate::waygl::sync_video_bounds_on_main_thread(&app_for_main);
+            if HUD_ACTIVE.load(Ordering::Relaxed) {
+                sync_window_geometry(&app_for_main, None);
+            }
+        }
+        tauri::WindowEvent::CloseRequested { .. } => {
+            HUD_ACTIVE.store(false, Ordering::Relaxed);
+            crate::embedded::stop();
+            if let Some(hud) = app_for_main.get_webview_window(HUD_LABEL) {
+                let _ = hud.destroy();
+            }
+        }
+        _ => {}
+    });
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_hud_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPARENT};
+
+    attach_main_window_hooks(app);
+
+    if let Some(existing) = app.get_webview_window(HUD_LABEL) {
+        return Some(existing);
+    }
+
+    let main_win = app.get_webview_window("main")?;
+    let scale = main_win.scale_factor().unwrap_or(1.0);
+    let (init_x, init_y, init_w, init_h) = main_client_screen_rect(app)
+        .map(|(x, y, w, h)| {
+            (
+                x as f64 / scale,
+                y as f64 / scale,
+                (w as f64 / scale).max(320.0),
+                (h as f64 / scale).max(200.0),
+            )
+        })
+        .unwrap_or((0.0, 0.0, 1200.0, 800.0));
+
+    let builder = WebviewWindowBuilder::new(app, HUD_LABEL, WebviewUrl::App("index.html".into()))
+        .title("Kino HUD")
+        .initialization_script("window.__KINO_HUD__ = true;")
+        .position(init_x, init_y)
+        .inner_size(init_w, init_h)
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(true)
+        .visible(false);
+
+    let hud_win = match builder.build() {
+        Ok(w) => w,
+        Err(err) => {
+            eprintln!("[kino-hud] failed to build transparent HUD webview window: {err}");
+            return None;
+        }
+    };
+
+    if let (Ok(main_hwnd), Ok(hud_hwnd)) = (main_win.hwnd(), hud_win.hwnd()) {
+        unsafe {
+            // Set `main` as the Win32 owner of `hud` so DWM always composites
+            // `hud` above `main` while staying behind other focused apps.
+            SetWindowLongPtrW(
+                hud_hwnd.0 as HWND,
+                GWLP_HWNDPARENT,
+                main_hwnd.0 as isize,
+            );
+        }
+    }
+
+    // Closing the HUD window (e.g. Alt+F4 while HUD has focus) stops playback
+    // and hides the reusable HUD rather than destroying it.
+    let app_for_hud_close = app.clone();
+    hud_win.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            crate::embedded::stop();
+            hide(&app_for_hud_close);
+        }
+    });
+
+    Some(hud_win)
+}
+
+#[cfg(target_os = "windows")]
+fn sync_window_geometry(app: &AppHandle, keep_above: Option<bool>) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+        SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    };
+
+    let Some(main_win) = app.get_webview_window("main") else { return };
+    let Some(hud_win) = app.get_webview_window(HUD_LABEL) else { return };
+    let Ok(main_hwnd) = main_win.hwnd() else { return };
+    let Ok(hud_hwnd) = hud_win.hwnd() else { return };
+
+    unsafe {
+        if IsIconic(main_hwnd.0 as HWND) != 0 {
+            ShowWindow(hud_hwnd.0 as HWND, SW_HIDE);
+            return;
+        }
+    }
+
+    let Some((x, y, w, h)) = main_client_screen_rect(app) else { return };
+    unsafe {
+        let (insert_after, flags) = match keep_above {
+            Some(true) => (HWND_TOPMOST, SWP_NOACTIVATE | SWP_SHOWWINDOW),
+            Some(false) => (HWND_NOTOPMOST, SWP_NOACTIVATE | SWP_SHOWWINDOW),
+            None => (HWND_TOP, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW),
+        };
+        let _ = SetWindowPos(hud_hwnd.0 as HWND, insert_after, x, y, w, h, flags);
+    }
+}
+
+/// Show the transparent HUD layered directly over `main` (X11 / Windows) or inside
 /// `main`'s `gtk::Overlay` (Wayland).
 pub fn show(app: &AppHandle) {
     HUD_ACTIVE.store(true, Ordering::Relaxed);
@@ -507,36 +704,51 @@ pub fn show(app: &AppHandle) {
         return;
     }
 
-    let app_clone = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        use gtk::prelude::*;
-
-        let Some(main_win) = app_clone.get_webview_window("main") else { return };
-        let Some(hud_win) = ensure_hud_window(&app_clone) else { return };
-        let Ok(main_gtk) = main_win.gtk_window() else { return };
-        let Ok(hud_gtk) = hud_win.gtk_window() else { return };
-
-        hud_gtk.set_transient_for(Some(&main_gtk));
-        sync_window_geometry(&app_clone);
-        let _ = hud_win.show();
-        hud_gtk.show_all();
-        hud_gtk.present();
-        sync_window_geometry(&app_clone);
-
-        // Second geometry pass after map in case the WM adjusted placement.
-        let app_50 = app_clone.clone();
-        gtk::glib::timeout_add_local_once(Duration::from_millis(50), move || {
-            if HUD_ACTIVE.load(Ordering::Relaxed) {
-                sync_window_geometry(&app_50);
-            }
+    #[cfg(target_os = "windows")]
+    {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let Some(hud_win) = ensure_hud_window(&app_clone) else { return };
+            sync_window_geometry(&app_clone, None);
+            let _ = hud_win.show();
+            let _ = hud_win.set_focus();
+            sync_window_geometry(&app_clone, None);
         });
-        let app_150 = app_clone.clone();
-        gtk::glib::timeout_add_local_once(Duration::from_millis(150), move || {
-            if HUD_ACTIVE.load(Ordering::Relaxed) {
-                sync_window_geometry(&app_150);
-            }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            use gtk::prelude::*;
+
+            let Some(main_win) = app_clone.get_webview_window("main") else { return };
+            let Some(hud_win) = ensure_hud_window(&app_clone) else { return };
+            let Ok(main_gtk) = main_win.gtk_window() else { return };
+            let Ok(hud_gtk) = hud_win.gtk_window() else { return };
+
+            hud_gtk.set_transient_for(Some(&main_gtk));
+            sync_window_geometry(&app_clone);
+            let _ = hud_win.show();
+            hud_gtk.show_all();
+            hud_gtk.present();
+            sync_window_geometry(&app_clone);
+
+            // Second geometry pass after map in case the WM adjusted placement.
+            let app_50 = app_clone.clone();
+            gtk::glib::timeout_add_local_once(Duration::from_millis(50), move || {
+                if HUD_ACTIVE.load(Ordering::Relaxed) {
+                    sync_window_geometry(&app_50);
+                }
+            });
+            let app_150 = app_clone.clone();
+            gtk::glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                if HUD_ACTIVE.load(Ordering::Relaxed) {
+                    sync_window_geometry(&app_150);
+                }
+            });
         });
-    });
+    }
 }
 
 /// Hide the transparent HUD and restore focus to `main` (or `gl_area` on Wayland).
@@ -552,22 +764,37 @@ pub fn hide(app: &AppHandle) {
         return;
     }
 
-    let app_clone = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        use gtk::prelude::*;
+    #[cfg(target_os = "windows")]
+    {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(hud_win) = app_clone.get_webview_window(HUD_LABEL) {
+                let _ = hud_win.set_always_on_top(false);
+                let _ = hud_win.hide();
+            }
+            crate::waygl::focus_video_on_main_thread();
+        });
+    }
 
-        if let Some(hud_win) = app_clone.get_webview_window(HUD_LABEL) {
-            if let Ok(hud_gtk) = hud_win.gtk_window() {
-                hud_gtk.set_keep_above(false);
-                hud_gtk.hide();
+    #[cfg(target_os = "linux")]
+    {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            use gtk::prelude::*;
+
+            if let Some(hud_win) = app_clone.get_webview_window(HUD_LABEL) {
+                if let Ok(hud_gtk) = hud_win.gtk_window() {
+                    hud_gtk.set_keep_above(false);
+                    hud_gtk.hide();
+                }
             }
-        }
-        if let Some(main_win) = app_clone.get_webview_window("main") {
-            if let Ok(main_gtk) = main_win.gtk_window() {
-                main_gtk.present();
+            if let Some(main_win) = app_clone.get_webview_window("main") {
+                if let Ok(main_gtk) = main_win.gtk_window() {
+                    main_gtk.present();
+                }
             }
-        }
-    });
+        });
+    }
 }
 
 /// Re-sync HUD geometry (e.g. after fullscreen or mini-player resize on `main`).
@@ -575,24 +802,41 @@ pub fn sync_geometry(app: &AppHandle, keep_above: Option<bool>) {
     if is_inline() {
         return;
     }
-    let app_clone = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        use gtk::prelude::*;
+    #[cfg(target_os = "linux")]
+    {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            use gtk::prelude::*;
 
-        let Some(hud_win) = app_clone.get_webview_window(HUD_LABEL) else { return };
-        let Ok(hud_gtk) = hud_win.gtk_window() else { return };
+            let Some(hud_win) = app_clone.get_webview_window(HUD_LABEL) else { return };
+            let Ok(hud_gtk) = hud_win.gtk_window() else { return };
 
-        if let Some(above) = keep_above {
-            hud_gtk.set_keep_above(above);
-        }
-        if HUD_ACTIVE.load(Ordering::Relaxed) {
-            sync_window_geometry(&app_clone);
-            let app_later = app_clone.clone();
-            gtk::glib::timeout_add_local_once(Duration::from_millis(80), move || {
-                if HUD_ACTIVE.load(Ordering::Relaxed) {
-                    sync_window_geometry(&app_later);
-                }
-            });
-        }
-    });
+            if let Some(above) = keep_above {
+                hud_gtk.set_keep_above(above);
+            }
+            if HUD_ACTIVE.load(Ordering::Relaxed) {
+                sync_window_geometry(&app_clone);
+                let app_later = app_clone.clone();
+                gtk::glib::timeout_add_local_once(Duration::from_millis(80), move || {
+                    if HUD_ACTIVE.load(Ordering::Relaxed) {
+                        sync_window_geometry(&app_later);
+                    }
+                });
+            }
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            crate::waygl::sync_video_bounds_on_main_thread(&app_clone);
+            if HUD_ACTIVE.load(Ordering::Relaxed) {
+                sync_window_geometry(&app_clone, keep_above);
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (app, keep_above);
+    }
 }

@@ -1,8 +1,8 @@
 # Kino
 
-A fast, cinema-style desktop client for Jellyfin built with Tauri, Svelte, and libmpv.
+A fast, cinema-style media client for **Jellyfin, Emby, Plex, and M3U playlists** built with Tauri, Svelte, and libmpv.
 
-> Independent client — not affiliated with the Jellyfin project.
+> Independent client — not affiliated with Jellyfin, Emby, or Plex.
 
 ![Kino Home](screenshots/kino-home-full-2026-12-20T21-52-00.png)
 
@@ -10,14 +10,27 @@ A fast, cinema-style desktop client for Jellyfin built with Tauri, Svelte, and l
 
 ## Features
 
+- **Multi-server support** — connect to **Jellyfin**, **Emby**, **Plex Media Server** (Token or Plex.tv), or any **M3U / M3U8** playlist
 - **Direct play & hardware decoding** via embedded `libmpv` (no external player window)
 - **Subtitles** — native `libass` rendering for ASS/SSA/SRT plus Stremio-compatible subtitle plugins
 - **Browse & discover** — featured banner, Continue Watching, Next Up, filters, search (`Ctrl/⌘ + K`), and My List
-- **Desktop integration** — mini player (`P`), Linux MPRIS media controls, live WebSocket sync, and SQLite caching
+- **Desktop integration** — mini player (`P`), Linux MPRIS, macOS Now Playing, & Windows SMTC media controls, live WebSocket sync, and SQLite caching
 
-## Install (Linux)
+## Install
 
 Download the latest release from the [GitHub Releases](https://github.com/MuhammadFarhanz/kino/releases) page:
+
+### Windows (x64 & ARM64 — bundles `libmpv` + codecs)
+
+- **Installer (Recommended):** Run `Kino_*_x64-setup.exe` (or `Kino_*_arm64-setup.exe` on Windows ARM64, or `*.msi` on x64).
+- **Portable (`.zip`):** Extract `Kino_*_x64-portable.zip` (or `Kino_*_arm64-portable.zip`) and run `Kino.exe`.
+  Override the library path with `KINO_LIBMPV_PATH=C:\path\to\libmpv-2.dll` if needed.
+
+### macOS (Apple Silicon & Intel — bundles `libmpv` + codecs)
+
+- Open `Kino_*_aarch64.dmg` (Apple Silicon) or `Kino_*_x86_64.dmg` (Intel) and drag **Kino** into Applications.
+
+### Linux
 
 - **All Distros — Flatpak (Recommended, bundles `libmpv` + codecs):**
   ```sh
@@ -48,6 +61,8 @@ Download the latest release from the [GitHub Releases](https://github.com/Muhamm
 - [Node.js](https://nodejs.org/) 18+
 - [Rust](https://www.rust-lang.org/) 1.77.2+ and [Tauri v2 system prerequisites](https://v2.tauri.app/start/prerequisites/)
 - **Linux:** `libmpv` (`libmpv2` on Debian/Ubuntu/openSUSE, `mpv-libs` on Fedora, `mpv` on Arch) and X11 / XWayland
+- **macOS:** `libmpv` (`brew install mpv`, or `mpv.app` / `IINA.app` in `/Applications`, or `KINO_LIBMPV_PATH=/path/to/libmpv.2.dylib`)
+- **Windows:** `libmpv-2.dll` (run `pwsh scripts/fetch-windows-libmpv.ps1 -Arch x86_64` to download it into `src-tauri/`, or set `KINO_LIBMPV_PATH=C:\path\to\libmpv-2.dll`)
 
 ```sh
 npm install

@@ -62,6 +62,8 @@
   let showInfo = $state(false);
   let showRemaining = $state(false);
   let dismissedNext = $state(false);
+  let pendingNextTitle = $state('');
+  let pendingNextSubtitle = $state('');
   let toastText = $state('');
 
   // Scrubbing & hover state
@@ -97,39 +99,130 @@
       : 0
   );
 
-  /* UNUSED (simplified out of top bar — available in Info panel):
-  const resolutionBadge = $derived.by(() => {
-    const w = ps.videoWidth || 0;
-    const h = ps.videoHeight || 0;
-    if (w >= 3800 || h >= 2100) return '4K';
-    if (w >= 2500 || h >= 1400) return '1440p';
-    if (w >= 1900 || h >= 1050) return '1080p';
-    if (w >= 1200 || h >= 700) return '720p';
-    if (h > 0) return `${h}p`;
-    return '';
-  });
+  let skipIntroMode = $state('button');
+  let skipRecapMode = $state('button');
+  let autoSkippedKeys = new Set();
+  let dismissedSkipKeys = $state(new Set());
 
-  const endClock = $derived.by(() => {
-    if (!ps.dur || ps.dur <= 0 || effectivePos >= ps.dur) return '';
-    const remSec = Math.max(0, (ps.dur - effectivePos) / (ps.speed || 1));
-    const endDate = new Date(Date.now() + remSec * 1000);
-    return endDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  });
-  */
+  function syncSkipPrefs() {
+    try {
+      const raw = localStorage.getItem('jellyfin.prefs');
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed?.skipIntroMode) skipIntroMode = parsed.skipIntroMode;
+      if (parsed?.skipRecapMode) skipRecapMode = parsed.skipRecapMode;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function skipSegmentKey(kind, start) {
+    return `${meta.title}:${kind}:${Math.round(start)}`;
+  }
+
+  function dismissSkipKey(key) {
+    const next = new Set(dismissedSkipKeys);
+    next.add(key);
+    dismissedSkipKeys = next;
+  }
 
   const activeSkip = $derived.by(() => {
     const pos = ps.pos;
     for (const seg of meta.segments || []) {
-      if (pos >= seg.start - 0.5 && pos < seg.end - 0.5) {
-        if (seg.kind === 'recap') {
-          return { kind: 'skip', label: 'Skip Recap', target: seg.end };
-        }
-        if (seg.kind === 'intro' || seg.kind === 'opening') {
-          return { kind: 'skip', label: 'Skip Intro', target: seg.end };
-        }
+      if (!(pos >= seg.start - 0.5 && pos < seg.end - 0.5)) continue;
+      const kind = String(seg.kind || '').toLowerCase();
+      if (kind === 'recap') {
+        if (skipRecapMode === 'off') continue;
+        const key = skipSegmentKey('recap', seg.start);
+        if (dismissedSkipKeys.has(key)) continue;
+        return {
+          kind: 'skip',
+          segmentKind: 'recap',
+          key,
+          label: 'Skip Recap',
+          start: seg.start,
+          target: seg.end
+        };
+      }
+      if (kind === 'intro' || kind === 'opening') {
+        if (skipIntroMode === 'off') continue;
+        const key = skipSegmentKey('intro', seg.start);
+        if (dismissedSkipKeys.has(key)) continue;
+        return {
+          kind: 'skip',
+          segmentKind: 'intro',
+          key,
+          label: 'Skip Intro',
+          start: seg.start,
+          target: seg.end
+        };
+      }
+      if (kind === 'commercial') {
+        if (skipIntroMode === 'off') continue;
+        const key = skipSegmentKey('commercial', seg.start);
+        if (dismissedSkipKeys.has(key)) continue;
+        return {
+          kind: 'skip',
+          segmentKind: 'commercial',
+          key,
+          label: 'Skip Ad',
+          start: seg.start,
+          target: seg.end
+        };
+      }
+      if (kind === 'preview') {
+        if (skipIntroMode === 'off') continue;
+        const key = skipSegmentKey('preview', seg.start);
+        if (dismissedSkipKeys.has(key)) continue;
+        return {
+          kind: 'skip',
+          segmentKind: 'preview',
+          key,
+          label: 'Skip Preview',
+          start: seg.start,
+          target: seg.end
+        };
+      }
+      if (
+        (kind === 'outro' || kind === 'credits' || kind === 'ending') &&
+        !meta.hasNext &&
+        ps.dur > 0 &&
+        seg.end < ps.dur - 5
+      ) {
+        if (skipIntroMode === 'off') continue;
+        const key = skipSegmentKey('outro', seg.start);
+        if (dismissedSkipKeys.has(key)) continue;
+        return {
+          kind: 'skip',
+          segmentKind: 'outro',
+          key,
+          label: 'Skip Credits',
+          start: seg.start,
+          target: seg.end
+        };
       }
     }
     return null;
+  });
+
+  // Automatically skip intro / recap when Auto-skip is enabled in Settings.
+  $effect(() => {
+    if (!active || !ps.ready || ps.paused || ps.loadingNext || !activeSkip) {
+      return;
+    }
+    const mode =
+      activeSkip.segmentKind === 'recap'
+        ? skipRecapMode
+        : activeSkip.segmentKind === 'intro'
+          ? skipIntroMode
+          : 'button';
+    if (mode !== 'auto') return;
+    if (autoSkippedKeys.has(activeSkip.key)) return;
+    autoSkippedKeys.add(activeSkip.key);
+    const target = ps.dur > 0 ? Math.min(ps.dur, activeSkip.target + 0.05) : activeSkip.target;
+    ps.pos = target;
+    seekAbsolute(target, true);
+    showToast(activeSkip.segmentKind === 'recap' ? 'Skipped Recap' : 'Skipped Intro');
   });
 
   const overlayAction = $derived.by(() => {
@@ -137,8 +230,9 @@
     if (activeSkip) return activeSkip;
     if (meta.hasNext && !dismissedNext && ps.dur > 0 && ps.pos > 5) {
       for (const seg of meta.segments || []) {
+        const k = String(seg.kind || '').toLowerCase();
         if (
-          (seg.kind === 'outro' || seg.kind === 'credits' || seg.kind === 'ending') &&
+          (k === 'outro' || k === 'credits' || k === 'ending') &&
           ps.pos >= seg.start - 5
         ) {
           return {
@@ -166,9 +260,11 @@
     const t = hoverSeekFrac * ps.dur;
     for (const seg of meta.segments || []) {
       if (t >= seg.start && t <= seg.end) {
-        const k = seg.kind;
+        const k = String(seg.kind || '').toLowerCase();
         if (k === 'intro' || k === 'opening') return 'Intro';
         if (k === 'recap') return 'Recap';
+        if (k === 'commercial') return 'Ad';
+        if (k === 'preview') return 'Preview';
         if (k === 'outro' || k === 'credits' || k === 'ending') return 'Credits';
       }
     }
@@ -441,15 +537,6 @@
     revealHud();
   }
 
-  /* UNUSED (Windowed/Fullscreen handled directly by bottom Fullscreen button & F key):
-  async function setWindowFullscreen(wantFullscreen) {
-    if (Boolean(ps.fullscreen) !== Boolean(wantFullscreen)) {
-      await toggleFullscreen();
-    }
-    menu = null;
-  }
-  */
-
   async function setVideoMode(modeId) {
     const m = VIDEO_MODES.find((entry) => entry.id === modeId) ?? VIDEO_MODES[0];
     videoMode = m.id;
@@ -468,24 +555,23 @@
     setVideoMode(next.id);
   }
 
-  /* UNUSED (Mini-player removed — replaced with Display / Video Scaling menu):
-  async function toggleMini() {
-    try {
-      await invoke('player_toggle_mini');
-    } catch {
-      /* ignore *\/
-    }
-    revealHud();
-  }
-  */
-
   async function requestNext() {
-    if (!meta.hasNext) return;
+    if (!meta.hasNext || ps.loadingNext) return;
     dismissedNext = true;
+    menu = null;
+    pendingNextTitle = meta.nextTitle || '';
+    pendingNextSubtitle = meta.nextSubtitle || '';
     try {
-      await invoke('player_request_next');
+      const started = await invoke('player_request_next');
+      if (started === false) {
+        dismissedNext = false;
+        pendingNextTitle = '';
+        pendingNextSubtitle = '';
+      }
     } catch {
-      /* ignore */
+      dismissedNext = false;
+      pendingNextTitle = '';
+      pendingNextSubtitle = '';
     }
   }
 
@@ -511,7 +597,9 @@
     const act = overlayAction;
     if (!act) return;
     if (act.kind === 'skip') {
-      seekAbsolute(act.target, true);
+      const target = ps.dur > 0 ? Math.min(ps.dur, act.target + 0.05) : act.target;
+      ps.pos = target;
+      seekAbsolute(target, true);
       showToast(act.label);
     } else if (act.kind === 'next') {
       requestNext();
@@ -669,7 +757,6 @@
       case 'p':
       case 'P':
         event.preventDefault();
-        // UNUSED: toggleMini();
         cycleVideoMode();
         break;
       case 'm':
@@ -823,6 +910,7 @@
 
   function applySnapshot(snap) {
     if (!snap) return;
+    syncSkipPrefs();
     active = Boolean(snap.active);
     if (snap.meta) meta = { ...meta, ...snap.meta };
     if (snap.state) ps = { ...ps, ...snap.state };
@@ -831,12 +919,23 @@
   }
 
   onMount(() => {
+    syncSkipPrefs();
+    const onStorage = (e) => {
+      if (!e.key || e.key === 'jellyfin.prefs') syncSkipPrefs();
+    };
+    const onPrefsUpdated = () => syncSkipPrefs();
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('kino:prefs-updated', onPrefsUpdated);
+
     if (!inline) {
       document.documentElement.classList.add('hud-transparent');
       document.body.classList.add('hud-transparent');
     }
 
-    let unsubs = [];
+    let unsubs = [
+      () => window.removeEventListener('storage', onStorage),
+      () => window.removeEventListener('kino:prefs-updated', onPrefsUpdated)
+    ];
     (async () => {
       try {
         const snap = await invoke('player_get_snapshot');
@@ -852,10 +951,15 @@
           videoMode = 'fit';
           showInfo = false;
           dismissedNext = false;
+          pendingNextTitle = '';
+          pendingNextSubtitle = '';
           toastText = '';
           subLoading = false;
           subData = null;
           if (active) {
+            syncSkipPrefs();
+            autoSkippedKeys = new Set();
+            dismissedSkipKeys = new Set();
             revealHud();
           } else {
             clearHideTimer();
@@ -870,6 +974,10 @@
             meta = { ...meta, ...e.payload };
             if (titleChanged) {
               dismissedNext = false;
+              pendingNextTitle = '';
+              pendingNextSubtitle = '';
+              autoSkippedKeys = new Set();
+              dismissedSkipKeys = new Set();
               menu = null;
             }
           }
@@ -954,12 +1062,6 @@
           alt=""
           class="pointer-events-none absolute inset-0 size-full scale-105 object-cover opacity-15 blur-xl"
         />
-        <!-- UNUSED (removed radial gradient):
-        <div
-          class="pointer-events-none absolute inset-0"
-          style="background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--background) 40%, transparent) 0%, var(--background) 78%);"
-        ></div>
-        -->
         <div class="pointer-events-none absolute inset-0 bg-background/70"></div>
       {/if}
 
@@ -975,12 +1077,12 @@
 
         <p class="label-silk mt-6 text-primary/90">
           {ps.loadingNext ? 'Loading next episode' : 'Starting playback'}
-          {#if meta.subtitle}
-            &nbsp;·&nbsp;{meta.subtitle}
+          {#if ps.loadingNext ? pendingNextSubtitle || meta.subtitle : meta.subtitle}
+            &nbsp;·&nbsp;{ps.loadingNext ? pendingNextSubtitle || meta.subtitle : meta.subtitle}
           {/if}
         </p>
         <h2 class="display-title mt-3 text-4xl text-foreground sm:text-5xl">
-          {meta.title || 'Kino'}
+          {(ps.loadingNext ? pendingNextTitle || meta.title : meta.title) || 'Kino'}
         </h2>
 
         <div class="mt-7 h-[2.5px] w-48 overflow-hidden rounded-full bg-foreground/10">
@@ -1007,21 +1109,6 @@
       onclick={onVideoSurfaceClick}
       onauxclick={onVideoAuxClick}
     ></div>
-
-    <!-- UNUSED (removed top & bottom black gradients):
-    <div
-      class="pointer-events-none absolute inset-x-0 top-0 z-10 h-32 transition-opacity duration-200"
-      class:opacity-100={showControlsNow}
-      class:opacity-0={!showControlsNow}
-      style="background: linear-gradient(to bottom, rgba(0,0,0,0.72) 0%, rgba(0,0,0,0) 100%);"
-    ></div>
-    <div
-      class="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-44 transition-opacity duration-200"
-      class:opacity-100={showControlsNow}
-      class:opacity-0={!showControlsNow}
-      style="background: linear-gradient(to top, rgba(0,0,0,0.78) 0%, rgba(0,0,0,0) 100%);"
-    ></div>
-    -->
 
     <!-- Buffering spinner -->
     {#if ps.buffering}
@@ -1213,15 +1300,26 @@
         style="bottom: {showControlsNow ? '7.5rem' : '2rem'};"
       >
         {#if overlayAction.kind === 'skip'}
-          <button
-            type="button"
-            onclick={triggerOverlayAction}
-            class="flex items-center gap-2 rounded-md border border-primary/70 bg-background/90 px-4 py-2.5 font-mono text-xs font-semibold tracking-wider text-foreground uppercase transition-colors hover:bg-primary hover:text-primary-foreground"
-          >
-            <Icon name="skip-forward" class="size-3.5" />
-            <span>{overlayAction.label}</span>
-            <kbd class="ml-1 rounded-sm bg-foreground/15 px-1.5 py-0.5 text-[10px]">S</kbd>
-          </button>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              onclick={triggerOverlayAction}
+              class="flex items-center gap-2 rounded-md border border-primary/70 bg-background/90 px-4 py-2.5 font-mono text-xs font-semibold tracking-wider text-foreground uppercase transition-colors hover:bg-primary hover:text-primary-foreground"
+            >
+              <Icon name="skip-forward" class="size-3.5" />
+              <span>{overlayAction.label}</span>
+              <kbd class="ml-1 rounded-sm bg-foreground/15 px-1.5 py-0.5 text-[10px]">S</kbd>
+            </button>
+            <button
+              type="button"
+              onclick={() => dismissSkipKey(overlayAction.key)}
+              class="grid size-9 place-items-center rounded-md border border-border/80 bg-background/85 text-muted-foreground transition-colors hover:text-foreground"
+              aria-label="Dismiss {overlayAction.label}"
+              title="Dismiss"
+            >
+              <Icon name="x" class="size-3.5" />
+            </button>
+          </div>
         {:else}
           <div
             class="flex w-72 items-center gap-3 rounded-lg border border-border/90 bg-background/92 p-3.5"
@@ -1297,9 +1395,6 @@
         </div>
 
         <div class="flex-1 overflow-y-auto p-1.5">
-          <!-- UNUSED (Display popover replaced by 1-click Fit/Fill/Stretch toggle in top bar):
-          {#if menu === 'display'} ... {/if}
-          -->
           {#if menu === 'sub'}
             <button
               type="button"
@@ -1611,7 +1706,8 @@
               <button
                 type="button"
                 onclick={requestNext}
-                title="Next Episode (N)"
+                title={meta.nextTitle ? `Next: ${meta.nextTitle} (N)` : 'Next Episode (N)'}
+                aria-label="Next Episode"
                 class="grid size-8 shrink-0 place-items-center rounded-md border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-accent/60 hover:text-foreground"
               >
                 <Icon name="skip-forward" class="size-4" />

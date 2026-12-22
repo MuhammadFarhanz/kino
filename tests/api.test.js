@@ -7,6 +7,7 @@ import {
   getSeriesEpisodes,
   imageUrl,
   login,
+  mergeContinueWatching,
   sortResumeByNewest,
   thumbUrl
 } from '../src/lib/api.js';
@@ -272,6 +273,45 @@ describe('sortResumeByNewest and getHomeData', () => {
     assert.deepEqual(
       home.featured.map((item) => item.Id),
       ['f1', 'f2']
+    );
+  });
+
+  it('deduplicates series containers and multiple episodes of the same series in Continue Watching', () => {
+    const resume = [
+      {
+        Id: 'ep-2',
+        Type: 'Episode',
+        SeriesId: 'series-1',
+        Name: 'Episode 2',
+        UserData: { LastPlayedDate: '2026-06-02T10:00:00Z', PlaybackPositionTicks: 500 }
+      },
+      {
+        Id: 'series-1',
+        Type: 'Series',
+        Name: 'My Show',
+        UserData: { LastPlayedDate: '2026-06-02T10:05:00Z' }
+      }
+    ];
+    const played = [
+      {
+        Id: 'ep-1',
+        Type: 'Episode',
+        SeriesId: 'series-1',
+        Name: 'Episode 1',
+        UserData: { LastPlayedDate: '2026-06-01T10:00:00Z', Played: true }
+      },
+      {
+        Id: 'movie-1',
+        Type: 'Movie',
+        Name: 'Dune',
+        UserData: { LastPlayedDate: '2026-06-01T12:00:00Z', Played: true }
+      }
+    ];
+
+    const merged = mergeContinueWatching(resume, played);
+    assert.deepEqual(
+      merged.map((item) => item.Id),
+      ['ep-2', 'movie-1']
     );
   });
 });

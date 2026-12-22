@@ -1,14 +1,28 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod db;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod dynlib;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod embedded;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod hud;
 #[cfg(target_os = "linux")]
 mod mpris;
+#[cfg(target_os = "macos")]
+#[path = "macos_media.rs"]
+mod mpris;
+#[cfg(target_os = "windows")]
+#[path = "win_media.rs"]
+mod mpris;
 #[cfg(target_os = "linux")]
+mod waygl;
+#[cfg(target_os = "macos")]
+#[path = "macgl.rs"]
+mod waygl;
+#[cfg(target_os = "windows")]
+#[path = "winvideo.rs"]
 mod waygl;
 
 use tauri::{AppHandle, Emitter};
@@ -45,7 +59,7 @@ async fn play(
     reuse: Option<bool>,
     hud_mode: Option<String>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         let subtitles: Vec<embedded::SubtitleInput> = subtitles
             .unwrap_or_default()
@@ -58,7 +72,13 @@ async fn play(
             })
             .collect();
         let start = start_seconds.unwrap_or(0.0);
+        #[cfg(target_os = "linux")]
         let xid = embedded::window_xid(&window).ok();
+        #[cfg(not(target_os = "linux"))]
+        let xid = {
+            let _ = window;
+            None
+        };
         let options = embedded::StartOptions {
             xid,
             url: &url,
@@ -90,7 +110,7 @@ async fn play(
         embedded::start(app, &options)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (
             app,
@@ -128,11 +148,11 @@ async fn play(
 /// Read one cached answer from the SQLite cache.
 #[tauri::command]
 fn cache_get(key: String) -> Option<String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         db::get(&key)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = key;
         None
@@ -142,11 +162,11 @@ fn cache_get(key: String) -> Option<String> {
 /// Store one answer in the SQLite cache for a number of seconds.
 #[tauri::command]
 fn cache_put(key: String, body: String, ttl_seconds: i64) {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         db::put(&key, &body, ttl_seconds);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (key, body, ttl_seconds);
     }
@@ -155,7 +175,7 @@ fn cache_put(key: String, body: String, ttl_seconds: i64) {
 /// Remove every cached answer.
 #[tauri::command]
 fn cache_clear() {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         db::clear();
     }
@@ -163,7 +183,7 @@ fn cache_clear() {
 
 #[tauri::command]
 async fn stop_playback() {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         embedded::stop();
     }
@@ -172,11 +192,11 @@ async fn stop_playback() {
 /// Send a command to the running player (used by remote control / WebSocket).
 #[tauri::command]
 async fn player_command(command: String) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         embedded::player_command(&command)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = command;
         Err("In-app playback is not available on this platform.".to_string())
@@ -186,11 +206,11 @@ async fn player_command(command: String) -> Result<(), String> {
 /// Write a user-data value on the running player (subtitle search results, next metadata).
 #[tauri::command]
 async fn player_set_user_data(app: AppHandle, key: String, value: String) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         embedded::set_user_data(&app, &key, &value)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, key, value);
         Err("In-app playback is not available on this platform.".to_string())
@@ -200,11 +220,11 @@ async fn player_set_user_data(app: AppHandle, key: String, value: String) -> Res
 /// Set one mpv property safely from the Svelte HUD.
 #[tauri::command]
 async fn player_set_property(app: AppHandle, name: String, value: String) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         embedded::set_player_property(&app, &name, &value)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, name, value);
         Err("In-app playback is not available on this platform.".to_string())
@@ -214,11 +234,11 @@ async fn player_set_property(app: AppHandle, name: String, value: String) -> Res
 /// Attach and select an external subtitle URL from the Svelte HUD.
 #[tauri::command]
 async fn player_add_subtitle(url: String, title: String, lang: String) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         embedded::add_subtitle(&url, &title, &lang)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (url, title, lang);
         Err("In-app playback is not available on this platform.".to_string())
@@ -228,11 +248,11 @@ async fn player_add_subtitle(url: String, title: String, lang: String) -> Result
 /// Toggle fullscreen on the main window and sync the HUD overlay.
 #[tauri::command]
 async fn player_toggle_fullscreen(app: AppHandle) -> Result<bool, String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         embedded::toggle_fullscreen(&app)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = app;
         Err("In-app playback is not available on this platform.".to_string())
@@ -242,11 +262,11 @@ async fn player_toggle_fullscreen(app: AppHandle) -> Result<bool, String> {
 /// Toggle mini-player on the main window and sync the HUD overlay.
 #[tauri::command]
 async fn player_toggle_mini(app: AppHandle) -> Result<bool, String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         embedded::toggle_mini(&app)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = app;
         Err("In-app playback is not available on this platform.".to_string())
@@ -255,21 +275,25 @@ async fn player_toggle_mini(app: AppHandle) -> Result<bool, String> {
 
 /// Ask the player to advance to the next episode.
 #[tauri::command]
-async fn player_request_next() {
-    #[cfg(target_os = "linux")]
+async fn player_request_next() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
-        embedded::request_next();
+        embedded::request_next()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        false
     }
 }
 
 /// Hydrate the Svelte HUD with the latest metadata, state, and track list.
 #[tauri::command]
 fn player_get_snapshot() -> Result<serde_json::Value, String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         serde_json::to_value(hud::get_snapshot()).map_err(|e| e.to_string())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         Err("In-app playback is not available on this platform.".to_string())
     }
@@ -278,12 +302,12 @@ fn player_get_snapshot() -> Result<serde_json::Value, String> {
 /// Read live stream & engine telemetry while the HUD info overlay is open.
 #[tauri::command]
 async fn player_get_telemetry() -> Result<serde_json::Value, String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         let tel = embedded::get_telemetry()?;
         serde_json::to_value(tel).map_err(|e| e.to_string())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         Err("In-app playback is not available on this platform.".to_string())
     }
@@ -300,11 +324,11 @@ async fn player_request_sub_search(app: AppHandle, token: String) -> Result<(), 
 /// playback drops to 1 Hz with zero unnecessary WebKitGTK repaints.
 #[tauri::command]
 fn player_hud_visibility(app: AppHandle, visible: bool) {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         embedded::set_hud_visibility(&app, visible);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, visible);
     }
@@ -313,11 +337,11 @@ fn player_hud_visibility(app: AppHandle, visible: bool) {
 /// Switch live between the Svelte HUD and native Lua OSC HUD.
 #[tauri::command]
 async fn player_set_hud_mode(app: AppHandle, mode: String) -> Result<String, String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         embedded::set_hud_mode(&app, &mode)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, mode);
         Err("In-app playback is not available on this platform.".to_string())
@@ -460,7 +484,7 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             // Keep library answers on disk so the next start is fast.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             {
                 use tauri::Manager;
                 if let Ok(dir) = app.path().app_cache_dir() {
@@ -471,6 +495,7 @@ fn main() {
                 }
                 // Force GPU-accelerated compositing on the main webview so nested
                 // scroll containers stay smooth on integrated GPUs under XWayland.
+                #[cfg(target_os = "linux")]
                 if let Some(main_win) = app.get_webview_window("main") {
                     let _ = main_win.with_webview(|webview| {
                         use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
@@ -482,10 +507,17 @@ fn main() {
                         }
                     });
                 }
-                // Expose now-playing info to the desktop (MPRIS) on Linux.
+                // Expose now-playing info to the desktop (MPRIS on Linux, Now Playing on macOS, SMTC on Windows).
+                #[cfg(target_os = "windows")]
+                {
+                    hud::attach_main_window_hooks(app.handle());
+                    if let Some(main_win) = app.get_webview_window("main") {
+                        if let Ok(hwnd) = main_win.hwnd() {
+                            mpris::init_for_hwnd(hwnd.0 as isize);
+                        }
+                    }
+                }
                 mpris::start();
-                // UNUSED (HUD window is now created lazily on first playback inside hud::show):
-                // hud::init(app.handle());
             }
             Ok(())
         })

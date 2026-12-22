@@ -44,36 +44,44 @@ unsafe impl Send for Cache {}
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 
-unsafe fn symbol<T: Copy>(lib: *mut c_void, name: &str) -> Option<T> {
-    let c_name = CString::new(name).ok()?;
-    let pointer = libc::dlsym(lib, c_name.as_ptr());
-    if pointer.is_null() {
-        None
-    } else {
-        Some(std::mem::transmute_copy::<*mut c_void, T>(&pointer))
-    }
-}
-
 unsafe fn open_api() -> Result<Api, String> {
     let mut last_error = String::from("libsqlite3 is not installed.");
-    for name in ["libsqlite3.so.0", "libsqlite3.so"] {
-        let Ok(c_name) = CString::new(name) else { continue };
-        let lib = libc::dlopen(c_name.as_ptr(), libc::RTLD_NOW);
+    #[cfg(target_os = "macos")]
+    let candidates: Vec<String> = vec![
+        "/usr/lib/libsqlite3.dylib".to_string(),
+        "libsqlite3.dylib".to_string(),
+    ];
+    #[cfg(target_os = "linux")]
+    let candidates: Vec<String> = vec!["libsqlite3.so.0".to_string(), "libsqlite3.so".to_string()];
+    #[cfg(target_os = "windows")]
+    let candidates: Vec<String> = {
+        let mut list = Vec::with_capacity(4);
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                list.push(dir.join("sqlite3.dll").to_string_lossy().into_owned());
+            }
+        }
+        list.push("sqlite3.dll".to_string());
+        list.push("winsqlite3.dll".to_string());
+        list
+    };
+    for name in candidates {
+        let lib = crate::dynlib::open(&name, false);
         if lib.is_null() {
             last_error = format!("libsqlite3 not found ({name})");
             continue;
         }
-        let Some(open) = symbol(lib, "sqlite3_open") else { continue };
-        let Some(close) = symbol(lib, "sqlite3_close") else { continue };
-        let Some(exec) = symbol(lib, "sqlite3_exec") else { continue };
-        let Some(prepare) = symbol(lib, "sqlite3_prepare_v2") else { continue };
-        let Some(bind_text) = symbol(lib, "sqlite3_bind_text") else { continue };
-        let Some(bind_int64) = symbol(lib, "sqlite3_bind_int64") else { continue };
-        let Some(step) = symbol(lib, "sqlite3_step") else { continue };
-        let Some(column_text) = symbol(lib, "sqlite3_column_text") else { continue };
-        let Some(column_bytes) = symbol(lib, "sqlite3_column_bytes") else { continue };
-        let Some(finalize) = symbol(lib, "sqlite3_finalize") else { continue };
-        let Some(errmsg) = symbol(lib, "sqlite3_errmsg") else { continue };
+        let Some(open) = crate::dynlib::symbol(lib, "sqlite3_open") else { continue };
+        let Some(close) = crate::dynlib::symbol(lib, "sqlite3_close") else { continue };
+        let Some(exec) = crate::dynlib::symbol(lib, "sqlite3_exec") else { continue };
+        let Some(prepare) = crate::dynlib::symbol(lib, "sqlite3_prepare_v2") else { continue };
+        let Some(bind_text) = crate::dynlib::symbol(lib, "sqlite3_bind_text") else { continue };
+        let Some(bind_int64) = crate::dynlib::symbol(lib, "sqlite3_bind_int64") else { continue };
+        let Some(step) = crate::dynlib::symbol(lib, "sqlite3_step") else { continue };
+        let Some(column_text) = crate::dynlib::symbol(lib, "sqlite3_column_text") else { continue };
+        let Some(column_bytes) = crate::dynlib::symbol(lib, "sqlite3_column_bytes") else { continue };
+        let Some(finalize) = crate::dynlib::symbol(lib, "sqlite3_finalize") else { continue };
+        let Some(errmsg) = crate::dynlib::symbol(lib, "sqlite3_errmsg") else { continue };
 
         return Ok(Api {
             open,

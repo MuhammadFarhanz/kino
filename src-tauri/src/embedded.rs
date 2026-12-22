@@ -14,7 +14,9 @@
 // - Seamless in-place `loadfile` switching between episodes without tearing
 //   down the OpenGL context or audio device.
 
-use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CStr, CString};
+#[cfg(target_os = "linux")]
+use std::ffi::{c_uint, c_ulong};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
@@ -76,7 +78,6 @@ const PROP_PAUSE: u64 = 6;
 const PROP_DURATION: u64 = 7;
 const PROP_VOLUME: u64 = 8;
 const PROP_SPEED: u64 = 9;
-const PROP_HAS_NEXT: u64 = 10;
 const PROP_MEDIA_TITLE: u64 = 11;
 const PROP_DRAGGING: u64 = 12;
 const PROP_MUTE: u64 = 13;
@@ -158,11 +159,14 @@ struct LuaMetaCache {
 }
 
 struct ActivePlayer {
+    app: AppHandle,
     handle: usize,
     embedded: bool,
     pending_subs: Vec<SubtitleInput>,
     autoplay_next: bool,
+    loaded: bool,
     switching: bool,
+    next_pending: bool,
     has_next: bool,
     fullscreen: bool,
     mini: bool,
@@ -182,6 +186,7 @@ struct RenderBackend {
     gpu_context: Option<&'static str>,
 }
 
+#[cfg(target_os = "linux")]
 const RENDER_BACKENDS: &[RenderBackend] = &[
     RenderBackend {
         vo: "gpu",
@@ -201,6 +206,7 @@ const RENDER_BACKENDS: &[RenderBackend] = &[
     },
 ];
 
+#[cfg(target_os = "linux")]
 const WAYLAND_RENDER_BACKENDS: &[RenderBackend] = &[
     RenderBackend {
         vo: "libmpv",
@@ -220,9 +226,32 @@ const WAYLAND_RENDER_BACKENDS: &[RenderBackend] = &[
     },
 ];
 
+#[cfg(target_os = "macos")]
+const MACOS_RENDER_BACKENDS: &[RenderBackend] = &[RenderBackend {
+    vo: "libmpv",
+    gpu_context: None,
+}];
+
+#[cfg(target_os = "windows")]
+const WINDOWS_RENDER_BACKENDS: &[RenderBackend] = &[
+    RenderBackend {
+        vo: "gpu",
+        gpu_context: Some("d3d11"),
+    },
+    RenderBackend {
+        vo: "gpu",
+        gpu_context: Some("auto"),
+    },
+    RenderBackend {
+        vo: "direct3d",
+        gpu_context: None,
+    },
+];
+
 static WORKING_BACKEND: OnceLock<RenderBackend> = OnceLock::new();
 static SAVED_WINDOW_SIZE: Mutex<Option<(u32, u32)>> = Mutex::new(None);
 
+#[cfg(target_os = "linux")]
 struct X11Api {
     open_display: unsafe extern "C" fn(*const c_char) -> *mut c_void,
     close_display: unsafe extern "C" fn(*mut c_void) -> c_int,
@@ -239,11 +268,15 @@ struct X11Api {
     ) -> c_int,
 }
 
+#[cfg(target_os = "linux")]
 unsafe impl Send for X11Api {}
+#[cfg(target_os = "linux")]
 unsafe impl Sync for X11Api {}
 
+#[cfg(target_os = "linux")]
 static X11_API: OnceLock<Option<X11Api>> = OnceLock::new();
 
+#[cfg(target_os = "linux")]
 fn load_x11() -> Option<&'static X11Api> {
     X11_API
         .get_or_init(|| unsafe {
@@ -270,6 +303,7 @@ fn load_x11() -> Option<&'static X11Api> {
 /// Poll live X11 pointer coordinates while a Lua OSD drag is active.
 /// On XWayland / GTK embedded `wid`, mpv's `mouse-pos` can freeze during a
 /// Button1 grab; `XQueryPointer` reads true window-relative coordinates at 60Hz.
+#[cfg(target_os = "linux")]
 fn spawn_drag_tracker(
     api: &'static Api,
     handle: SendHandle,
@@ -358,13 +392,7 @@ impl SendHandle {
 }
 
 unsafe fn symbol<T: Copy>(lib: *mut c_void, name: &str) -> Option<T> {
-    let c_name = CString::new(name).ok()?;
-    let pointer = libc::dlsym(lib, c_name.as_ptr());
-    if pointer.is_null() {
-        None
-    } else {
-        Some(std::mem::transmute_copy::<*mut c_void, T>(&pointer))
-    }
+    crate::dynlib::symbol(lib, name)
 }
 
 pub(crate) fn load_api() -> Result<&'static Api, String> {
@@ -374,6 +402,7 @@ pub(crate) fn load_api() -> Result<&'static Api, String> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn libmpv_candidates(override_path: Option<&str>, appdir: Option<&str>) -> Vec<String> {
     let mut candidates = Vec::with_capacity(7);
     if let Some(path) = override_path.map(str::trim).filter(|p| !p.is_empty()) {
@@ -391,13 +420,62 @@ fn libmpv_candidates(override_path: Option<&str>, appdir: Option<&str>) -> Vec<S
     candidates
 }
 
+#[cfg(target_os = "macos")]
+fn libmpv_candidates(override_path: Option<&str>, _appdir: Option<&str>) -> Vec<String> {
+    let mut candidates = Vec::with_capacity(14);
+    if let Some(path) = override_path.map(str::trim).filter(|p| !p.is_empty()) {
+        candidates.push(path.to_string());
+    }
+    // Bundled inside Kino.app/Contents/Frameworks
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(frameworks) = exe.parent().and_then(|p| p.parent()).map(|p| p.join("Frameworks")) {
+            for name in ["libmpv.2.dylib", "libmpv.dylib"] {
+                candidates.push(frameworks.join(name).to_string_lossy().into_owned());
+            }
+        }
+    }
+    for path in [
+        "/opt/homebrew/lib/libmpv.2.dylib",
+        "/opt/homebrew/lib/libmpv.dylib",
+        "/usr/local/lib/libmpv.2.dylib",
+        "/usr/local/lib/libmpv.dylib",
+        "/Applications/mpv.app/Contents/MacOS/lib/libmpv.2.dylib",
+        "/Applications/mpv.app/Contents/MacOS/lib/libmpv.dylib",
+        "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib",
+        "/Applications/IINA.app/Contents/Frameworks/libmpv.1.dylib",
+        "libmpv.2.dylib",
+        "libmpv.dylib",
+    ] {
+        candidates.push(path.to_string());
+    }
+    candidates
+}
+
+#[cfg(target_os = "windows")]
+fn libmpv_candidates(override_path: Option<&str>, _appdir: Option<&str>) -> Vec<String> {
+    let mut candidates = Vec::with_capacity(10);
+    if let Some(path) = override_path.map(str::trim).filter(|p| !p.is_empty()) {
+        candidates.push(path.to_string());
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for name in ["libmpv-2.dll", "mpv-2.dll", "mpv-1.dll"] {
+                candidates.push(dir.join(name).to_string_lossy().into_owned());
+            }
+        }
+    }
+    for name in ["libmpv-2.dll", "mpv-2.dll", "mpv-1.dll"] {
+        candidates.push(name.to_string());
+    }
+    candidates
+}
+
 unsafe fn open_library() -> Result<Api, String> {
     let mut last_error = String::new();
     let override_path = std::env::var("KINO_LIBMPV_PATH").ok();
     let appdir = std::env::var("APPDIR").ok();
     for name in libmpv_candidates(override_path.as_deref(), appdir.as_deref()) {
-        let Ok(c_name) = CString::new(name.as_str()) else { continue };
-        let lib = libc::dlopen(c_name.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
+        let lib = crate::dynlib::open(&name, true);
         if lib.is_null() {
             last_error = format!("libmpv not found ({name})");
             continue;
@@ -462,6 +540,15 @@ unsafe fn open_library() -> Result<Api, String> {
         });
     }
 
+    #[cfg(target_os = "macos")]
+    return Err(format!(
+        "libmpv is not installed on this Mac ({last_error}). Install mpv (e.g. `brew install mpv` or mpv.app / IINA.app) or set KINO_LIBMPV_PATH=/path/to/libmpv.2.dylib."
+    ));
+    #[cfg(target_os = "windows")]
+    return Err(format!(
+        "libmpv-2.dll was not found ({last_error}). Reinstall Kino or set KINO_LIBMPV_PATH=C:\\path\\to\\libmpv-2.dll."
+    ));
+    #[cfg(target_os = "linux")]
     Err(format!(
         "libmpv is not installed on this computer ({last_error}). Install it via your package manager (Ubuntu/Debian: libmpv2, Fedora: mpv-libs, Arch: mpv, openSUSE: libmpv2) or use the Flatpak release."
     ))
@@ -630,6 +717,205 @@ fn parse_track_list(json: &str) -> Vec<hud::TrackInfo> {
         });
     }
     tracks
+}
+
+fn normalize_chapter_title(raw: &str) -> String {
+    let mut s = raw.trim().to_ascii_lowercase();
+    if let Some(rest) = s.strip_prefix('[') {
+        if let Some((inside, after)) = rest.split_once(']') {
+            s = format!("{} {}", inside.trim(), after.trim()).trim().to_string();
+        }
+    }
+    if let Some(after_ch) = s.strip_prefix("chapter") {
+        let trimmed = after_ch.trim_start();
+        let digits_len = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits_len > 0 {
+            let tail = trimmed[digits_len..].trim_start();
+            if let Some(stripped) = tail
+                .strip_prefix(':')
+                .or_else(|| tail.strip_prefix('.'))
+                .or_else(|| tail.strip_prefix('-'))
+                .or_else(|| tail.strip_prefix(')'))
+            {
+                s = stripped.trim().to_string();
+            }
+        }
+    } else {
+        let digits_len = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits_len > 0 {
+            let tail = s[digits_len..].trim_start();
+            if let Some(stripped) = tail
+                .strip_prefix(':')
+                .or_else(|| tail.strip_prefix('.'))
+                .or_else(|| tail.strip_prefix('-'))
+                .or_else(|| tail.strip_prefix(')'))
+            {
+                s = stripped.trim().to_string();
+            }
+        }
+    }
+    s
+}
+
+fn starts_with_token(title: &str, token: &str) -> bool {
+    if let Some(rest) = title.strip_prefix(token) {
+        rest.is_empty()
+            || rest.starts_with(' ')
+            || rest.starts_with(':')
+            || rest.starts_with('-')
+            || rest.starts_with('/')
+            || rest.starts_with('(')
+    } else {
+        false
+    }
+}
+
+fn classify_chapter_kind(raw_title: &str) -> Option<&'static str> {
+    let title = normalize_chapter_title(raw_title);
+    if title.is_empty() {
+        return None;
+    }
+    if starts_with_token(&title, "recap")
+        || starts_with_token(&title, "episode recap")
+        || starts_with_token(&title, "previously")
+        || starts_with_token(&title, "previously on")
+        || starts_with_token(&title, "last time on")
+        || starts_with_token(&title, "story so far")
+        || title.ends_with(" recap")
+    {
+        return Some("recap");
+    }
+    if starts_with_token(&title, "intro")
+        || starts_with_token(&title, "introduction")
+        || starts_with_token(&title, "intro credits")
+        || starts_with_token(&title, "opening")
+        || starts_with_token(&title, "title sequence")
+        || starts_with_token(&title, "main title")
+        || starts_with_token(&title, "main titles")
+        || starts_with_token(&title, "theme song")
+        || starts_with_token(&title, "op")
+        || (title.starts_with("op")
+            && title[2..]
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .next()
+                .is_some_and(|tok| !tok.is_empty() && tok.chars().all(|c| c.is_ascii_digit())))
+        || title.ends_with(" opening")
+        || title.ends_with(" intro")
+    {
+        return Some("intro");
+    }
+    if starts_with_token(&title, "outro")
+        || starts_with_token(&title, "ending")
+        || starts_with_token(&title, "end credits")
+        || starts_with_token(&title, "closing credits")
+        || starts_with_token(&title, "end title")
+        || starts_with_token(&title, "end titles")
+        || starts_with_token(&title, "credits")
+        || starts_with_token(&title, "ed")
+        || (title.starts_with("ed")
+            && title[2..]
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .next()
+                .is_some_and(|tok| !tok.is_empty() && tok.chars().all(|c| c.is_ascii_digit())))
+        || title.ends_with(" ending")
+        || title.ends_with(" outro")
+    {
+        return Some("outro");
+    }
+    if starts_with_token(&title, "preview")
+        || starts_with_token(&title, "episode preview")
+        || starts_with_token(&title, "teaser")
+        || starts_with_token(&title, "next episode")
+        || starts_with_token(&title, "next time")
+        || starts_with_token(&title, "next week")
+    {
+        return Some("preview");
+    }
+    None
+}
+
+fn canonical_segment_group(kind: &str) -> &str {
+    match kind {
+        "intro" | "opening" => "intro",
+        "outro" | "credits" | "ending" => "outro",
+        other => other,
+    }
+}
+
+fn merge_segments(
+    existing: &[hud::SegmentInfo],
+    detected: Vec<hud::SegmentInfo>,
+) -> Option<Vec<hud::SegmentInfo>> {
+    if detected.is_empty() {
+        return None;
+    }
+    let mut merged = existing.to_vec();
+    let mut added = false;
+    for seg in detected {
+        let group = canonical_segment_group(&seg.kind);
+        let already_covered = existing
+            .iter()
+            .any(|e| canonical_segment_group(&e.kind) == group);
+        if !already_covered {
+            merged.push(seg);
+            added = true;
+        }
+    }
+    if added {
+        merged.sort_by(|a, b| a.start.total_cmp(&b.start));
+        Some(merged)
+    } else {
+        None
+    }
+}
+
+fn parse_chapter_segments(json: &str, duration: f64) -> Vec<hud::SegmentInfo> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (idx, entry) in arr.iter().enumerate() {
+        let title = entry.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let Some(kind) = classify_chapter_kind(title) else {
+            continue;
+        };
+        let Some(start) = entry.get("time").and_then(|v| v.as_f64()) else {
+            continue;
+        };
+        if !start.is_finite() || start < 0.0 {
+            continue;
+        }
+        let end = arr
+            .get(idx + 1)
+            .and_then(|next| next.get("time"))
+            .and_then(|v| v.as_f64())
+            .filter(|&t| t.is_finite() && t > start)
+            .unwrap_or(duration);
+        if !(end > start) {
+            continue;
+        }
+        // Skip unusually long chapters (> 8 minutes) to avoid false positives.
+        if end - start > 480.0 {
+            continue;
+        }
+        out.push(hud::SegmentInfo {
+            kind: kind.to_string(),
+            start,
+            end,
+        });
+    }
+    out
+}
+
+fn format_segments_for_lua(segments: &[hud::SegmentInfo]) -> String {
+    segments
+        .iter()
+        .map(|s| format!("{}:{:.2}:{:.2}", s.kind, s.start, s.end))
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 fn is_hdr_primaries(primaries: &str) -> bool {
@@ -988,20 +1274,58 @@ pub fn get_telemetry() -> Result<hud::HudTelemetry, String> {
     })
 }
 
-/// Ask the player to advance to the next item.
-pub fn request_next() {
-    if let (Ok(api), Ok(slot)) = (load_api(), CURRENT.lock()) {
-        if let Some(active) = slot.as_ref() {
-            let _ = set_property(api, active.handle as Handle, NEXT_REQ_KEY, "1");
+/// Ask the player to advance to the next item in the queue.
+/// Returns `true` if a next-episode transition was started.
+pub fn request_next() -> bool {
+    request_next_inner(false)
+}
+
+fn request_next_inner(from_eof: bool) -> bool {
+    let (app, handle, lua_loaded, loaded) = {
+        let Ok(mut slot) = CURRENT.lock() else {
+            return false;
+        };
+        let Some(active) = slot.as_mut() else {
+            return false;
+        };
+        if !active.has_next || active.switching || active.next_pending {
+            return false;
         }
+        if from_eof && !active.autoplay_next {
+            return false;
+        }
+        active.next_pending = true;
+        (
+            active.app.clone(),
+            active.handle as Handle,
+            active.lua_loaded,
+            active.loaded,
+        )
+    };
+
+    let snap_state = hud::get_snapshot().state;
+    let (mut pos, dur) = if let Ok(api) = load_api() {
+        if lua_loaded {
+            let _ = set_property(api, handle, LOADING_NEXT_KEY, "1");
+        }
+        let pos = get_property_f64(api, handle, c"time-pos").unwrap_or(snap_state.pos);
+        let dur = get_property_f64(api, handle, c"duration").unwrap_or(snap_state.dur);
+        (pos, dur)
+    } else {
+        (snap_state.pos, snap_state.dur)
+    };
+    if from_eof && dur > 0.0 {
+        pos = dur;
     }
+
+    hud::set_loading_next(&app, true);
+    let _ = app.emit_to("main", "player-next-requested", (pos, dur, loaded, from_eof));
+    true
 }
 
 /// libmpv refuses to start when LC_NUMERIC is not "C".
 pub(crate) fn force_c_numeric_locale() {
-    unsafe {
-        libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
-    }
+    crate::dynlib::force_c_numeric_locale();
 }
 
 /// Write the control bar script to the cache folder once per app start.
@@ -1135,6 +1459,7 @@ fn shader_cache_dir(app: &AppHandle) -> Option<String> {
 }
 
 /// The X11 id of the app window. Video is drawn into this window.
+#[cfg(target_os = "linux")]
 pub fn window_xid(window: &tauri::window::Window) -> Result<u64, String> {
     let gtk_window = window
         .gtk_window()
@@ -1143,6 +1468,7 @@ pub fn window_xid(window: &tauri::window::Window) -> Result<u64, String> {
 }
 
 /// The X11 id of a GTK window.
+#[cfg(target_os = "linux")]
 pub fn gtk_xid(gtk_window: &gtk::ApplicationWindow) -> Result<u64, String> {
     use gdkx11::X11Window;
     use gtk::prelude::*;
@@ -1260,7 +1586,6 @@ fn apply_item_metadata(
     let _ = set_property(api, handle, NEXT_REQ_KEY, "0");
     if sync_lua {
         let lua_meta = build_lua_meta(opts);
-        let _ = set_property(api, handle, LOADING_NEXT_KEY, "0");
         let _ = set_property(
             api,
             handle,
@@ -1316,6 +1641,8 @@ fn try_reuse_active(app: &AppHandle, api: &Api, opts: &StartOptions<'_>) -> Resu
     };
     let handle = active.handle as Handle;
     active.switching = true;
+    active.next_pending = false;
+    active.loaded = false;
     active.autoplay_next = opts.autoplay_next;
     active.has_next = opts.has_next;
     active.playback_mode = opts.playback_mode.unwrap_or("Direct Play").to_string();
@@ -1341,6 +1668,8 @@ fn try_reuse_active(app: &AppHandle, api: &Api, opts: &StartOptions<'_>) -> Resu
 
     if let Err(err) = send_command_args(api, handle, &["loadfile", opts.url, "replace"]) {
         active.switching = false;
+        active.next_pending = false;
+        hud::set_loading_next(app, false);
         return Err(err);
     }
     // Ensure playback is unpaused when advancing to the next item.
@@ -1359,6 +1688,16 @@ pub fn start(app: AppHandle, options: &StartOptions<'_>) -> Result<(), String> {
     stop_current(api);
     force_c_numeric_locale();
 
+    #[cfg(target_os = "windows")]
+    let win_xid = crate::waygl::prepare_video_hwnd(&app)?;
+    #[cfg(target_os = "windows")]
+    let effective_options = StartOptions {
+        xid: Some(win_xid),
+        ..*options
+    };
+    #[cfg(target_os = "windows")]
+    let options = &effective_options;
+
     // Reuse the detected working render backend so subsequent plays skip
     // probing failed contexts.
     if let Some(&backend) = WORKING_BACKEND.get() {
@@ -1367,11 +1706,16 @@ pub fn start(app: AppHandle, options: &StartOptions<'_>) -> Result<(), String> {
         }
     }
 
+    #[cfg(target_os = "linux")]
     let backends = if options.xid.is_some() {
         RENDER_BACKENDS
     } else {
         WAYLAND_RENDER_BACKENDS
     };
+    #[cfg(target_os = "macos")]
+    let backends = MACOS_RENDER_BACKENDS;
+    #[cfg(target_os = "windows")]
+    let backends = WINDOWS_RENDER_BACKENDS;
     let mut last_error = String::new();
     for &backend in backends {
         match start_with_backend(api, &app, options, backend) {
@@ -1382,6 +1726,8 @@ pub fn start(app: AppHandle, options: &StartOptions<'_>) -> Result<(), String> {
             Err(error) => last_error = error,
         }
     }
+    #[cfg(target_os = "windows")]
+    crate::waygl::teardown(&app);
     Err(last_error)
 }
 
@@ -1464,6 +1810,7 @@ fn start_with_backend(
             // Hardware decoding + renderer tuning.
             set_option(api, handle, "vo", backend.vo)?;
             if backend.vo == "gpu" || backend.vo == "libmpv" {
+                #[cfg(not(target_os = "windows"))]
                 if backend.vo == "gpu" {
                     set_option(api, handle, "gpu-api", "opengl")?;
                 }
@@ -1471,23 +1818,59 @@ fn start_with_backend(
                 if let Some(cache_dir) = shader_cache_dir(&app) {
                     let _ = set_option(api, handle, "gpu-shader-cache-dir", &cache_dir);
                 }
-                let _ = set_option(api, handle, "dither-depth", "auto");
-                // Fast, high-quality HDR tone mapping on OpenGL.
-                set_option(api, handle, "tone-mapping", "bt.2390")?;
-                set_option(api, handle, "hdr-compute-peak", "no")?;
+                #[cfg(target_os = "macos")]
+                {
+                    // Fast single-pass OpenGL pipeline for 4K 10-bit HDR remuxes on macOS
+                    // (especially Intel iGPUs + Retina displays).
+                    let _ = set_option(api, handle, "opengl-pbo", "yes");
+                    let _ = set_option(api, handle, "scale", "bilinear");
+                    let _ = set_option(api, handle, "cscale", "bilinear");
+                    let _ = set_option(api, handle, "dscale", "bilinear");
+                    let _ = set_option(api, handle, "correct-downscaling", "no");
+                    let _ = set_option(api, handle, "linear-downscaling", "no");
+                    let _ = set_option(api, handle, "sigmoid-upscaling", "no");
+                    let _ = set_option(api, handle, "deband", "no");
+                    let _ = set_option(api, handle, "dither-depth", "no");
+                    let _ = set_option(api, handle, "tone-mapping", "hable");
+                    let _ = set_option(api, handle, "hdr-compute-peak", "no");
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = set_option(api, handle, "dither-depth", "auto");
+                    // Fast, high-quality HDR tone mapping on OpenGL / D3D11.
+                    set_option(api, handle, "tone-mapping", "bt.2390")?;
+                    set_option(api, handle, "hdr-compute-peak", "no")?;
+                }
             }
+            #[cfg(target_os = "macos")]
+            set_option(api, handle, "hwdec", "videotoolbox")?;
+            #[cfg(target_os = "windows")]
+            set_option(api, handle, "hwdec", "d3d11va")?;
+            #[cfg(target_os = "linux")]
             set_option(api, handle, "hwdec", "auto-safe")?;
             let _ = set_option(api, handle, "hwdec-codecs", "all");
             let _ = set_option(api, handle, "hwdec-software-fallback", "yes");
             set_option(api, handle, "vd-lavc-threads", "0")?;
+            let _ = set_option(api, handle, "framedrop", "vo");
+            #[cfg(target_os = "macos")]
+            {
+                // Decouple HEVC/TrueHD decoding from OpenGL presentation so
+                // 150+ Mbps 4K UHD remux bitrate spikes don't drop frames.
+                let _ = set_option(api, handle, "vd-queue-enable", "yes");
+                let _ = set_option(api, handle, "vd-queue-max-secs", "2");
+                let _ = set_option(api, handle, "vd-queue-max-samples", "60");
+                let _ = set_option(api, handle, "vd-queue-max-bytes", "512MiB");
+                let _ = set_option(api, handle, "ad-queue-enable", "yes");
+                let _ = set_option(api, handle, "demuxer-thread", "yes");
+            }
 
-            // Network resilience & high-bitrate 4K read-ahead buffer.
+            // Network resilience & high-bitrate 4K remux read-ahead buffer.
             set_option(api, handle, "cache", "yes")?;
             set_option(api, handle, "cache-secs", "30")?;
             set_option(api, handle, "demuxer-readahead-secs", "30")?;
-            set_option(api, handle, "demuxer-max-bytes", "256MiB")?;
-            set_option(api, handle, "demuxer-max-back-bytes", "64MiB")?;
-            set_option(api, handle, "stream-buffer-size", "1MiB")?;
+            set_option(api, handle, "demuxer-max-bytes", "512MiB")?;
+            set_option(api, handle, "demuxer-max-back-bytes", "128MiB")?;
+            set_option(api, handle, "stream-buffer-size", "4MiB")?;
             let _ = set_option(api, handle, "cache-pause-initial", "yes");
             let _ = set_option(api, handle, "cache-pause-wait", "1.5");
             let _ = set_option(api, handle, "network-timeout", "15");
@@ -1604,7 +1987,6 @@ fn start_with_backend(
         observe(api, handle, PROP_MINI, MINI_KEY, FORMAT_STRING);
         observe(api, handle, PROP_COMMAND, COMMAND_KEY, FORMAT_STRING);
         observe(api, handle, PROP_SUB_SEARCH, SUB_SEARCH_KEY, FORMAT_STRING);
-        observe(api, handle, PROP_HAS_NEXT, HAS_NEXT_KEY, FORMAT_STRING);
         observe(api, handle, PROP_DRAGGING, DRAGGING_KEY, FORMAT_STRING);
         observe(api, handle, PROP_HUD_SWITCH, HUD_SWITCH_KEY, FORMAT_STRING);
         observe(api, handle, PROP_HUD_VISIBLE, HUD_VISIBLE_KEY, FORMAT_STRING);
@@ -1638,11 +2020,14 @@ fn start_with_backend(
         let initial_sub_scale = opts.subtitle_scale.unwrap_or(1.0);
         let initial_sub_pos = opts.subtitle_position.unwrap_or(100.0);
         *CURRENT.lock().map_err(|_| "mpv state is broken.".to_string())? = Some(ActivePlayer {
+            app: app.clone(),
             handle: handle as usize,
             embedded: is_embedded,
             pending_subs: opts.subtitles.to_vec(),
             autoplay_next: opts.autoplay_next,
+            loaded: false,
             switching: false,
+            next_pending: false,
             has_next: opts.has_next,
             fullscreen: initial_fullscreen,
             mini: false,
@@ -1708,6 +2093,7 @@ fn start_with_backend(
                         if let Some(a) = slot.as_ref() {
                             state.fullscreen = a.fullscreen;
                             state.mini = a.mini;
+                            state.loading_next = a.switching || a.next_pending;
                         }
                     }
                 };
@@ -1759,7 +2145,7 @@ fn start_with_backend(
                                         }
                                     }
                                 } else {
-                                    // Controls hidden: only sync time-pos at 1 Hz if segments or
+                                    // Controls hidden: sync time-pos at 1 Hz only if segments or
                                     // Up Next might need to show a contextual action card.
                                     let needs_time = current_has_next()
                                         || !hud::get_snapshot().meta.segments.is_empty();
@@ -1790,22 +2176,64 @@ fn start_with_backend(
 
                             // Attach external subtitles once the file is loaded so they
                             // never block the first video frame.
-                            let subs = CURRENT
+                            let (subs, lua_loaded) = CURRENT
                                 .lock()
                                 .ok()
                                 .and_then(|mut slot| {
                                     slot.as_mut().map(|a| {
+                                        a.loaded = true;
                                         a.switching = false;
-                                        std::mem::take(&mut a.pending_subs)
+                                        a.next_pending = false;
+                                        (std::mem::take(&mut a.pending_subs), a.lua_loaded)
                                     })
                                 })
                                 .unwrap_or_default();
+                            if lua_loaded {
+                                let _ = set_property(api, handle, LOADING_NEXT_KEY, "0");
+                            }
                             if !subs.is_empty() {
                                 attach_external_subtitles(api, handle, &subs);
                             }
 
                             if let Some(json) = get_property_string(api, handle, c"track-list") {
                                 hud::publish_tracks(&app, parse_track_list(&json));
+                            }
+                            if let Some(ch_json) =
+                                get_property_string(api, handle, c"chapter-list")
+                            {
+                                let existing = hud::get_snapshot().meta.segments;
+                                let detected = parse_chapter_segments(&ch_json, hud_state.dur);
+                                if let Some(merged) = merge_segments(&existing, detected) {
+                                    let serialized = format_segments_for_lua(&merged);
+                                    if let Ok(mut slot) = CURRENT.lock() {
+                                        if let Some(a) = slot.as_mut() {
+                                            a.lua_meta.segments = serialized.clone();
+                                            if a.lua_loaded {
+                                                let _ = set_property(
+                                                    api,
+                                                    handle,
+                                                    SEGMENTS_KEY,
+                                                    &serialized,
+                                                );
+                                            }
+                                        }
+                                    }
+                                    hud::update_segments(&app, merged);
+                                }
+                                #[cfg(debug_assertions)]
+                                eprintln!(
+                                    "[kino:segments] dur={:.1}s chapters={} final={:?}",
+                                    hud_state.dur,
+                                    ch_json,
+                                    hud::get_snapshot().meta.segments
+                                );
+                            } else {
+                                #[cfg(debug_assertions)]
+                                eprintln!(
+                                    "[kino:segments] dur={:.1}s chapters=none final={:?}",
+                                    hud_state.dur,
+                                    hud::get_snapshot().meta.segments
+                                );
                             }
                             sync_window_flags(&mut hud_state);
                             hud::publish_state(&app, hud_state.clone());
@@ -1859,18 +2287,8 @@ fn start_with_backend(
                                 if hud_state.dur > 0.0 {
                                     hud_state.pos = hud_state.dur;
                                 }
-                                let (has_next, autoplay) = CURRENT
-                                    .lock()
-                                    .ok()
-                                    .and_then(|s| s.as_ref().map(|a| (a.has_next, a.autoplay_next)))
-                                    .unwrap_or((false, false));
-                                if has_next && autoplay {
+                                if request_next_inner(true) {
                                     hud_state.loading_next = true;
-                                    hud::publish_state(&app, hud_state.clone());
-                                    let _ = app.emit(
-                                        "player-next-requested",
-                                        (hud_state.pos, hud_state.dur, loaded, true),
-                                    );
                                     continue;
                                 }
                             }
@@ -1970,17 +2388,8 @@ fn start_with_backend(
                                         }
                                     }
                                 }
-                                PROP_HAS_NEXT => {
-                                    if let Some(v) = prop_str(prop) {
-                                        let has = v == "1";
-                                        if let Ok(mut slot) = CURRENT.lock() {
-                                            if let Some(a) = slot.as_mut() {
-                                                a.has_next = has;
-                                            }
-                                        }
-                                    }
-                                }
                                 PROP_DRAGGING => {
+                                    #[cfg(target_os = "linux")]
                                     if let Some(v) = prop_str(prop) {
                                         if v == "1" {
                                             if let Some(prev) = drag_flag.take() {
@@ -1994,6 +2403,10 @@ fn start_with_backend(
                                         } else if let Some(prev) = drag_flag.take() {
                                             prev.store(false, Ordering::Relaxed);
                                         }
+                                    }
+                                    #[cfg(not(target_os = "linux"))]
+                                    {
+                                        let _ = (&mut drag_flag, xid);
                                     }
                                 }
                                 PROP_HUD_SWITCH => {
@@ -2014,19 +2427,9 @@ fn start_with_backend(
                                 PROP_NEXT_REQ => {
                                     if let Some(v) = prop_str(prop) {
                                         if v == "1" {
-                                            if let Some(pos) =
-                                                get_property_f64(api, handle, c"time-pos")
-                                            {
-                                                hud_state.pos = pos;
-                                            }
                                             let _ = set_property(api, handle, NEXT_REQ_KEY, "0");
-                                            if current_has_next() {
+                                            if request_next() {
                                                 hud_state.loading_next = true;
-                                                hud::publish_state(&app, hud_state.clone());
-                                                let _ = app.emit(
-                                                    "player-next-requested",
-                                                    (hud_state.pos, hud_state.dur, loaded, false),
-                                                );
                                             }
                                         }
                                     }
@@ -2067,8 +2470,39 @@ fn start_with_backend(
                                 }
                                 PROP_DURATION => {
                                     if let Some(dur) = prop_f64(prop) {
+                                        let was_unknown = hud_state.dur <= 0.0 && dur > 0.0;
                                         hud_state.dur = dur;
                                         hud_dirty = true;
+                                        if loaded && was_unknown {
+                                            if let Some(ch_json) =
+                                                get_property_string(api, handle, c"chapter-list")
+                                            {
+                                                let existing = hud::get_snapshot().meta.segments;
+                                                let detected =
+                                                    parse_chapter_segments(&ch_json, dur);
+                                                if let Some(merged) =
+                                                    merge_segments(&existing, detected)
+                                                {
+                                                    let serialized =
+                                                        format_segments_for_lua(&merged);
+                                                    if let Ok(mut slot) = CURRENT.lock() {
+                                                        if let Some(a) = slot.as_mut() {
+                                                            a.lua_meta.segments =
+                                                                serialized.clone();
+                                                            if a.lua_loaded {
+                                                                let _ = set_property(
+                                                                    api,
+                                                                    handle,
+                                                                    SEGMENTS_KEY,
+                                                                    &serialized,
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                    hud::update_segments(&app, merged);
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 PROP_VOLUME => {
@@ -2223,7 +2657,7 @@ fn start_with_backend(
                     apply_mini(&app, false);
                 }
 
-                if use_gl_area {
+                if use_gl_area || cfg!(target_os = "windows") {
                     crate::waygl::teardown(&app);
                 }
                 destroy_handle(api, handle);
@@ -2271,6 +2705,7 @@ pub fn stop() {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn libmpv_candidates_default_order() {
         assert_eq!(
@@ -2283,6 +2718,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn libmpv_candidates_prepends_override_and_appdir() {
         assert_eq!(
@@ -2299,11 +2735,97 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn render_backends_prefer_gpu_then_software_fallback() {
         assert_eq!(RENDER_BACKENDS[0].vo, "gpu");
         assert_eq!(RENDER_BACKENDS[0].gpu_context, Some("x11egl"));
         assert_eq!(RENDER_BACKENDS.last().unwrap().vo, "x11");
         assert_eq!(RENDER_BACKENDS.last().unwrap().gpu_context, None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_libmpv_candidates_prepends_override_and_includes_homebrew() {
+        let candidates = libmpv_candidates(Some("/custom/libmpv.2.dylib"), None);
+        assert_eq!(candidates[0], "/custom/libmpv.2.dylib");
+        assert!(candidates.iter().any(|c| c == "/opt/homebrew/lib/libmpv.2.dylib"));
+        assert!(candidates.iter().any(|c| c == "/usr/local/lib/libmpv.2.dylib"));
+        assert!(candidates.iter().any(|c| c == "libmpv.2.dylib"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_render_backends_use_libmpv() {
+        assert_eq!(MACOS_RENDER_BACKENDS[0].vo, "libmpv");
+        assert_eq!(MACOS_RENDER_BACKENDS[0].gpu_context, None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_libmpv_candidates_prepends_override_and_includes_dll() {
+        let candidates = libmpv_candidates(Some("C:\\custom\\libmpv-2.dll"), None);
+        assert_eq!(candidates[0], "C:\\custom\\libmpv-2.dll");
+        assert!(candidates.iter().any(|c| c == "libmpv-2.dll"));
+        assert!(candidates.iter().any(|c| c == "mpv-2.dll"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_render_backends_prefer_d3d11_then_fallback() {
+        assert_eq!(WINDOWS_RENDER_BACKENDS[0].vo, "gpu");
+        assert_eq!(WINDOWS_RENDER_BACKENDS[0].gpu_context, Some("d3d11"));
+        assert_eq!(WINDOWS_RENDER_BACKENDS.last().unwrap().vo, "direct3d");
+        assert_eq!(WINDOWS_RENDER_BACKENDS.last().unwrap().gpu_context, None);
+    }
+
+    #[test]
+    fn parse_chapter_segments_detects_intro_recap_outro() {
+        let json = r#"[
+            {"title":"Previously On","time":0.0},
+            {"title":"OP1","time":45.0},
+            {"title":"Part A","time":135.0},
+            {"title":"ED1","time":1320.0},
+            {"title":"Next Episode Preview","time":1380.0}
+        ]"#;
+        let segs = parse_chapter_segments(json, 1410.0);
+        assert_eq!(segs.len(), 4);
+        assert_eq!(segs[0].kind, "recap");
+        assert_eq!(segs[0].start, 0.0);
+        assert_eq!(segs[0].end, 45.0);
+        assert_eq!(segs[1].kind, "intro");
+        assert_eq!(segs[1].start, 45.0);
+        assert_eq!(segs[1].end, 135.0);
+        assert_eq!(segs[2].kind, "outro");
+        assert_eq!(segs[2].start, 1320.0);
+        assert_eq!(segs[2].end, 1380.0);
+        assert_eq!(segs[3].kind, "preview");
+        assert_eq!(segs[3].start, 1380.0);
+        assert_eq!(segs[3].end, 1410.0);
+    }
+
+    #[test]
+    fn merge_segments_adds_missing_chapter_kinds_without_duplicating() {
+        let existing = vec![hud::SegmentInfo {
+            kind: "outro".to_string(),
+            start: 1320.0,
+            end: 1410.0,
+        }];
+        let detected = vec![
+            hud::SegmentInfo {
+                kind: "intro".to_string(),
+                start: 30.0,
+                end: 120.0,
+            },
+            hud::SegmentInfo {
+                kind: "credits".to_string(),
+                start: 1325.0,
+                end: 1410.0,
+            },
+        ];
+        let merged = merge_segments(&existing, detected).expect("should merge intro");
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].kind, "intro");
+        assert_eq!(merged[1].kind, "outro");
     }
 }

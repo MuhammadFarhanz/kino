@@ -13,8 +13,15 @@ let currentSession = null;
 let onMessage = () => {};
 
 function socketUrl(session) {
-  const http = session.server.replace(/^http/i, 'ws');
-  return `${http}/socket?api_key=${encodeURIComponent(session.token)}&deviceId=${encodeURIComponent(session.deviceId)}`;
+  const ws = session.server.replace(/^http/i, 'ws');
+  if (session.type === 'plex') {
+    return `${ws}/:/websockets/notifications?X-Plex-Token=${encodeURIComponent(session.token)}`;
+  }
+  if (session.type === 'emby') {
+    const prefix = typeof session.apiPrefix === 'string' ? session.apiPrefix : '/emby';
+    return `${ws}${prefix}/embywebsocket?api_key=${encodeURIComponent(session.token)}&deviceId=${encodeURIComponent(session.deviceId)}`;
+  }
+  return `${ws}/socket?api_key=${encodeURIComponent(session.token)}&deviceId=${encodeURIComponent(session.deviceId)}`;
 }
 
 function schedulePing() {
@@ -35,7 +42,7 @@ function stopPing() {
 }
 
 function connect() {
-  if (!currentSession || closing) return;
+  if (!currentSession || closing || currentSession.type === 'm3u') return;
   try {
     socket = new WebSocket(socketUrl(currentSession));
   } catch {
@@ -43,15 +50,19 @@ function connect() {
     return;
   }
 
+  const isPlex = currentSession.type === 'plex';
+
   socket.onopen = () => {
-    schedulePing();
-    // Tell the server we want general + user messages.
-    socket?.send(
-      JSON.stringify({
-        MessageType: 'ActivityLogEntry',
-        Data: 'User,Playstate,Session'
-      })
-    );
+    if (!isPlex) {
+      schedulePing();
+      // Tell the server we want general + user messages.
+      socket?.send(
+        JSON.stringify({
+          MessageType: 'ActivityLogEntry',
+          Data: 'User,Playstate,Session'
+        })
+      );
+    }
   };
 
   socket.onmessage = (event) => {
@@ -61,7 +72,15 @@ function connect() {
     } catch {
       return;
     }
-    if (!data || !data.MessageType) return;
+    if (!data) return;
+    if (isPlex) {
+      const container = data.NotificationContainer;
+      if (container && (container.type === 'timeline' || container.type === 'playing')) {
+        onMessage('UserDataChanged', container);
+      }
+      return;
+    }
+    if (!data.MessageType) return;
     onMessage(data.MessageType, parseData(data.Data));
   };
 

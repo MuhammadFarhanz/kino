@@ -1,4 +1,5 @@
 <script>
+  import { untrack } from 'svelte';
   import {
     ui,
     HOME_SECTION_CATALOG,
@@ -9,6 +10,8 @@
   } from './state.svelte.js';
   import { cacheClear } from './cache.js';
   import { hostOf } from './format.js';
+  import { profileColorFor, profileIdOf, serverTypeLabel } from './session.js';
+  import { clearProfileWatchHistory, getProfileStats, recentSearchesKey } from './profileData.js';
   import Icon from './Icon.svelte';
   import Button from './ui/Button.svelte';
   import Input from './ui/Input.svelte';
@@ -16,12 +19,173 @@
   import Select from './ui/Select.svelte';
   import { THEMES } from './themes.js';
   import { fetchSubtitleManifest } from './subtitles.js';
+  import {
+    getIntroSkipperStatus,
+    getIntroSkipperScanStatus,
+    installIntroSkipper,
+    restartJellyfinServer,
+    runIntroSkipperScan
+  } from './api.js';
 
-  let { session, onlogout } = $props();
+  let {
+    session,
+    profiles = [],
+    onlogout,
+    onswitchprofile = null,
+    onopenprofiles = null,
+    onremoveprofile = null
+  } = $props();
 
   let clearing = $state(false);
   let pluginUrl = $state('');
   let addingPlugin = $state(false);
+
+  const isJellyfin = $derived(!session?.type || session.type === 'jellyfin');
+  let introSkipper = $state({ loading: false, installed: false, active: false, restartRequired: false, adminRequired: false, version: '', scanTask: null, error: '' });
+  let introSkipperBusy = $state('');
+
+  const isIntroScanning = $derived(
+    introSkipperBusy === 'scanning' ||
+      introSkipper.scanTask?.state === 'Running' ||
+      introSkipper.scanTask?.state === 'Cancelling'
+  );
+  const introScanProgress = $derived(
+    typeof introSkipper.scanTask?.progress === 'number' ? introSkipper.scanTask.progress : null
+  );
+
+  function formatScanPct(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '';
+    return Number.isInteger(value) ? `${value}%` : `${value.toFixed(1)}%`;
+  }
+
+  async function refreshIntroSkipper({ silent = false } = {}) {
+    if (!session || !isJellyfin) return;
+    if (!silent) {
+      introSkipper.loading = true;
+      introSkipper.error = '';
+    }
+    try {
+      const res = await getIntroSkipperStatus(session);
+      introSkipper = {
+        loading: false,
+        installed: Boolean(res.installed),
+        active: Boolean(res.active),
+        restartRequired: Boolean(res.restartRequired),
+        adminRequired: Boolean(res.adminRequired),
+        version: res.version || '',
+        scanTask: res.scanTask || null,
+        error: ''
+      };
+    } catch (err) {
+      if (!silent) {
+        introSkipper = {
+          ...introSkipper,
+          loading: false,
+          error: String(err?.message ?? err)
+        };
+      }
+    }
+  }
+
+  let lastIntroSkipperKey = '';
+  $effect(() => {
+    const key = session && isJellyfin ? `${session.server}|${session.userId}` : '';
+    if (!key || key === lastIntroSkipperKey) return;
+    lastIntroSkipperKey = key;
+    untrack(() => {
+      refreshIntroSkipper();
+    });
+  });
+
+  // Live-poll Jellyfin scheduled task progress while an Intro Skipper scan is active.
+  $effect(() => {
+    const activeSession = session;
+    const taskState = introSkipper.scanTask?.state;
+    const shouldPoll =
+      Boolean(activeSession) &&
+      isJellyfin &&
+      introSkipper.active &&
+      (taskState === 'Running' || taskState === 'Cancelling');
+    if (!shouldPoll) return;
+
+    let cancelled = false;
+    let inFlight = false;
+
+    const poll = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const task = await getIntroSkipperScanStatus(activeSession);
+        if (cancelled) return;
+        const wasRunning =
+          introSkipper.scanTask?.state === 'Running' ||
+          introSkipper.scanTask?.state === 'Cancelling';
+        introSkipper.scanTask = task;
+        if (wasRunning && task?.state !== 'Running' && task?.state !== 'Cancelling') {
+          notify('Intro Skipper scan complete', 'success');
+        }
+      } catch {
+        /* non-fatal during polling */
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const timer = setInterval(poll, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  });
+
+  async function handleInstallIntroSkipper() {
+    if (!session || introSkipperBusy) return;
+    introSkipperBusy = 'installing';
+    try {
+      const res = await installIntroSkipper(session);
+      notify(`Installed ${res.name}${res.version ? ` v${res.version}` : ''}. Restart Jellyfin to activate.`, 'success');
+      await refreshIntroSkipper();
+    } catch (err) {
+      notify(`Could not install Intro Skipper: ${err?.message ?? err}`, 'error');
+    } finally {
+      introSkipperBusy = '';
+    }
+  }
+
+  async function handleRestartJellyfin() {
+    if (!session || introSkipperBusy) return;
+    introSkipperBusy = 'restarting';
+    try {
+      await restartJellyfinServer(session);
+      notify('Jellyfin is restarting — checking again in a few seconds…', 'info');
+      setTimeout(() => {
+        refreshIntroSkipper();
+      }, 6000);
+    } catch (err) {
+      notify(`Could not restart Jellyfin: ${err?.message ?? err}`, 'error');
+    } finally {
+      introSkipperBusy = '';
+    }
+  }
+
+  async function handleRunIntroScan() {
+    if (!session || introSkipperBusy) return;
+    introSkipperBusy = 'scanning';
+    try {
+      const res = await runIntroSkipperScan(session);
+      notify(`Started "${res.name}" on Jellyfin`, 'success');
+      introSkipper.scanTask = {
+        id: res.id,
+        name: res.name,
+        state: 'Running',
+        progress: 0
+      };
+    } catch (err) {
+      notify(`Could not start segment scan: ${err?.message ?? err}`, 'error');
+    } finally {
+      introSkipperBusy = '';
+    }
+  }
 
   const subtitlePlugins = $derived(
     Array.isArray(ui.prefs.subtitlePlugins) ? ui.prefs.subtitlePlugins : []
@@ -136,11 +300,21 @@
 
   function clearRecents() {
     try {
-      localStorage.removeItem(`jellyfin.recentSearches:${session.userId}`);
+      localStorage.removeItem(recentSearchesKey(profileIdOf(session)));
+      if (!session?.isLocalProfile) {
+        localStorage.removeItem(`jellyfin.recentSearches:${session.userId}`);
+      }
       notify('Recent searches cleared', 'success');
     } catch (err) {
       notify(`Could not clear searches: ${err?.message ?? err}`, 'error');
     }
+  }
+
+  function clearLocalHistory() {
+    if (!session?.isLocalProfile) return;
+    clearProfileWatchHistory(profileIdOf(session));
+    ui.refresh++;
+    notify('Profile watch history cleared', 'success');
   }
 
   const LANG_OPTIONS = [
@@ -233,6 +407,140 @@
             aria-label="Autoplay next episode"
           />
         </div>
+
+        <div class={row}>
+          <div>
+            <p class={label}>Skip Intro</p>
+            <p class={hint}>Show a Skip Intro button, skip automatically, or hide it.</p>
+          </div>
+          <Select
+            class="w-40"
+            bind:value={ui.prefs.skipIntroMode}
+            onValueChange={onPrefChange}
+            options={[
+              { value: 'button', label: 'Show button' },
+              { value: 'auto', label: 'Auto-skip' },
+              { value: 'off', label: 'Off' }
+            ]}
+            aria-label="Skip Intro"
+          />
+        </div>
+
+        <div class={row}>
+          <div>
+            <p class={label}>Skip Recap</p>
+            <p class={hint}>Show a Skip Recap button, skip automatically, or hide it.</p>
+          </div>
+          <Select
+            class="w-40"
+            bind:value={ui.prefs.skipRecapMode}
+            onValueChange={onPrefChange}
+            options={[
+              { value: 'button', label: 'Show button' },
+              { value: 'auto', label: 'Auto-skip' },
+              { value: 'off', label: 'Off' }
+            ]}
+            aria-label="Skip Recap"
+          />
+        </div>
+
+        {#if isJellyfin}
+          <div class="px-4 py-3.5">
+            <div class="flex items-center justify-between gap-6">
+              <div class="min-w-0">
+                <p class={label}>Intro Skipper (Jellyfin)</p>
+                <p class={hint}>
+                  {#if introSkipper.loading}
+                    Checking Jellyfin server plugins…
+                  {:else if introSkipper.error}
+                    Could not check plugins: {introSkipper.error}
+                  {:else if introSkipper.adminRequired}
+                    Requires a Jellyfin admin account to install or scan segments.
+                  {:else if introSkipper.restartRequired}
+                    Installed — restart Jellyfin to activate intro &amp; recap detection.
+                  {:else if introSkipper.active}
+                    Active{introSkipper.version ? ` (v${introSkipper.version})` : ''}.
+                    {#if introSkipper.scanTask?.state === 'Cancelling'}
+                      Cancelling library scan…
+                    {:else if isIntroScanning}
+                      Scanning library for intros, recaps, and credits…
+                    {:else}
+                      Run a scan to detect intros, recaps, and credits across your library.
+                    {/if}
+                  {:else}
+                    Install the Intro Skipper plugin on your Jellyfin server for automatic Skip Intro &amp; Recap.
+                  {/if}
+                </p>
+              </div>
+              <div class="flex shrink-0 items-center gap-2">
+                {#if introSkipper.adminRequired}
+                  <Button variant="outline" size="sm" onclick={() => refreshIntroSkipper()} disabled={introSkipper.loading}>
+                    Recheck
+                  </Button>
+                {:else if introSkipper.restartRequired}
+                  <Button
+                    size="sm"
+                    onclick={handleRestartJellyfin}
+                    disabled={Boolean(introSkipperBusy)}
+                  >
+                    {introSkipperBusy === 'restarting' ? 'Restarting…' : 'Restart Jellyfin'}
+                  </Button>
+                {:else if introSkipper.active}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onclick={handleRunIntroScan}
+                    disabled={isIntroScanning || Boolean(introSkipperBusy)}
+                  >
+                    {#if isIntroScanning}
+                      {introScanProgress != null ? `Scanning ${formatScanPct(introScanProgress)}` : 'Scanning…'}
+                    {:else}
+                      Scan Library
+                    {/if}
+                  </Button>
+                {:else}
+                  <Button
+                    size="sm"
+                    onclick={handleInstallIntroSkipper}
+                    disabled={introSkipper.loading || Boolean(introSkipperBusy)}
+                  >
+                    {introSkipperBusy === 'installing' ? 'Installing…' : 'Install on Jellyfin'}
+                  </Button>
+                {/if}
+              </div>
+            </div>
+
+            {#if introSkipper.active && isIntroScanning}
+              <div class="mt-3 space-y-1.5">
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span class="truncate text-muted-foreground">
+                    {introSkipper.scanTask?.name || 'Analyze Episodes'}
+                  </span>
+                  <span class="shrink-0 font-mono text-[11px] font-medium tabular-nums text-foreground">
+                    {introScanProgress != null ? formatScanPct(introScanProgress) : 'Starting…'}
+                  </span>
+                </div>
+                <div
+                  class="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                  role="progressbar"
+                  aria-label="Intro Skipper scan progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={introScanProgress ?? undefined}
+                >
+                  {#if introScanProgress != null}
+                    <div
+                      class="h-full rounded-full bg-primary transition-[width] duration-500 ease-out"
+                      style="width: {introScanProgress}%"
+                    ></div>
+                  {:else}
+                    <div class="h-full w-1/3 animate-pulse rounded-full bg-primary/70"></div>
+                  {/if}
+                </div>
+              </div>
+            {/if}
+          </div>
+        {/if}
 
         <div class={row}>
           <div>
@@ -528,8 +836,19 @@
       <div class="rounded-lg border bg-card">
         <dl class="divide-y text-[13px]">
           <div class="flex items-center justify-between gap-4 px-4 py-3">
-            <dt class="text-muted-foreground">User</dt>
-            <dd class="font-medium">{session.userName}</dd>
+            <dt class="text-muted-foreground">Provider</dt>
+            <dd class="font-medium">{serverTypeLabel(session.type)}</dd>
+          </div>
+          <div class="flex items-center justify-between gap-4 px-4 py-3">
+            <dt class="text-muted-foreground">Profile</dt>
+            <dd class="font-medium">
+              {session.userName}
+              {#if session.isLocalProfile}
+                <span class="ml-1.5 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  Local
+                </span>
+              {/if}
+            </dd>
           </div>
           <div class="flex items-center justify-between gap-4 px-4 py-3">
             <dt class="text-muted-foreground">Server</dt>
@@ -540,12 +859,81 @@
             <dd class="truncate font-mono text-[11px] text-muted-foreground">{session.deviceId}</dd>
           </div>
         </dl>
-        <div class="border-t px-4 py-3.5">
+        <div class="flex flex-wrap items-center gap-2 border-t px-4 py-3.5">
+          {#if onopenprofiles}
+            <Button variant="outline" size="sm" onclick={onopenprofiles}>
+              <Icon name="user" class="size-3.5" />
+              Manage Profiles
+            </Button>
+          {/if}
+          {#if session.isLocalProfile}
+            <Button variant="outline" size="sm" onclick={clearLocalHistory}>
+              <Icon name="rotate-ccw" class="size-3.5" />
+              Clear Watch History
+            </Button>
+          {/if}
           <Button variant="outline" size="sm" onclick={onlogout}>
             <Icon name="logout" class="size-3.5" />
-            Sign out
+            Change server
           </Button>
         </div>
+
+        {#if profiles.length > 1}
+          <div class="border-t px-4 py-3.5">
+            <p class="label-silk mb-2.5 text-muted-foreground">Saved profiles</p>
+            <div class="flex flex-col gap-2">
+              {#each profiles as prof, idx (profileIdOf(prof))}
+                {@const pid = profileIdOf(prof)}
+                {@const isCurrent = pid === profileIdOf(session)}
+                {@const palette = profileColorFor(prof, idx)}
+                {@const stats = prof.isLocalProfile ? getProfileStats(pid) : null}
+                <div class="flex items-center justify-between gap-3 rounded-md border bg-background/50 px-3 py-2">
+                  <div class="flex min-w-0 items-center gap-2.5">
+                    <span class="grid size-7 shrink-0 place-items-center rounded-sm bg-gradient-to-br {palette.bg} text-xs font-semibold text-white">
+                      {(prof.userName || 'K').slice(0, 1).toUpperCase()}
+                    </span>
+                    <div class="min-w-0">
+                      <p class="truncate text-xs font-medium">
+                        {prof.userName}
+                        {#if isCurrent}
+                          <span class="ml-1.5 text-[10px] text-primary">(Active)</span>
+                        {/if}
+                        {#if prof.isLocalProfile}
+                          <span class="ml-1 rounded bg-secondary px-1 py-0.5 text-[9px] text-muted-foreground">Local</span>
+                        {/if}
+                        {#if prof.pin}
+                          <span class="ml-1 rounded bg-secondary px-1 py-0.5 text-[9px] text-muted-foreground">PIN</span>
+                        {/if}
+                      </p>
+                      <p class="truncate text-[11px] text-muted-foreground">
+                        {serverTypeLabel(prof.type)} · {hostOf(prof.server)}{stats ? ` · ${stats.watchingCount} watching · ${stats.favoriteCount} saved` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-1.5">
+                    {#if !isCurrent && onswitchprofile}
+                      <Button variant="outline" size="sm" onclick={() => onswitchprofile(pid)}>
+                        Switch
+                      </Button>
+                    {/if}
+                    {#if onremoveprofile}
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        class="text-muted-foreground hover:text-destructive"
+                        onclick={() => onremoveprofile(pid)}
+                        aria-label={`Remove ${prof.userName}`}
+                        title="Remove profile"
+                      >
+                        <Icon name="x" class="size-3.5" />
+                      </Button>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
       </div>
     </section>
 

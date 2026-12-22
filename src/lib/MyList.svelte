@@ -3,6 +3,7 @@
   import { getItems } from './api.js';
   import { ui, withUserData, navigate } from './state.svelte.js';
   import { cacheGet, cachePut } from './cache.js';
+  import { profileIdOf } from './session.js';
   import { cn } from './utils.js';
   import Icon from './Icon.svelte';
   import Button from './ui/Button.svelte';
@@ -29,7 +30,7 @@
   $effect(() => () => clearSkeletonTimer());
 
   function cacheKey() {
-    return `mylist:${session.userId}`;
+    return `mylist:${profileIdOf(session)}`;
   }
 
   async function load() {

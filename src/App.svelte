@@ -1,26 +1,132 @@
 <script>
   import Login from './lib/Login.svelte';
+  import ProfilePicker from './lib/ProfilePicker.svelte';
   import Shell from './lib/Shell.svelte';
   import Icon from './lib/Icon.svelte';
   import PlayerOverlay from './lib/PlayerOverlay.svelte';
   import PlayerHud from './lib/PlayerHud.svelte';
-  import { loadSession, saveSession, clearSession } from './lib/session.js';
-  import { ui, dismissToast } from './lib/state.svelte.js';
-  import { player } from './lib/playback.svelte.js';
+  import {
+    loadSession,
+    loadProfiles,
+    loadServerProfiles,
+    upsertProfile,
+    createLocalProfile,
+    updateProfile,
+    switchProfile,
+    removeProfile,
+    clearSession,
+    profileIdOf
+  } from './lib/session.js';
+  import {
+    ui,
+    dismissToast,
+    notify,
+    resetSessionState,
+    loadProfilePrefs,
+    setActiveProfile
+  } from './lib/state.svelte.js';
+  import { player, stopPlayback } from './lib/playback.svelte.js';
+  import { stopSocket } from './lib/socket.js';
   import { DEFAULT_THEME } from './lib/themes.js';
 
+  let profiles = $state(loadProfiles());
   let session = $state(loadSession());
+  let showProfilePicker = $state(Boolean(session && loadServerProfiles(session).length > 1));
+  let changingServer = $state(false);
+
+  if (session) {
+    setActiveProfile(session);
+    loadProfilePrefs(profileIdOf(session));
+  }
 
   const hideShell = $derived(player.starting || (player.embedded && !player.standalone));
 
-  function handleLogin(next) {
-    session = next;
-    saveSession(next);
+  function activateProfile(nextSession, nextProfiles, announce = false) {
+    stopPlayback();
+    stopSocket();
+    resetSessionState();
+    setActiveProfile(nextSession);
+    loadProfilePrefs(profileIdOf(nextSession));
+    session = nextSession;
+    profiles = nextProfiles;
+    showProfilePicker = false;
+    changingServer = false;
+    if (announce) {
+      notify(`Switched to ${nextSession.userName || 'profile'}`, 'info');
+    }
   }
 
-  function handleLogout() {
+  function handleLogin(next) {
+    const res = upsertProfile(next);
+    activateProfile(res.session, res.profiles, false);
+  }
+
+  function handleSelectProfile(profileId, { verified = false } = {}) {
+    if (session && profileIdOf(session) === profileId) {
+      showProfilePicker = false;
+      return;
+    }
+    const target = loadProfiles().find((p) => profileIdOf(p) === profileId);
+    if (!target) return;
+    if (target.pin && !verified) {
+      showProfilePicker = true;
+      return;
+    }
+    const switched = switchProfile(profileId);
+    if (!switched) return;
+    activateProfile(switched, loadProfiles(), true);
+  }
+
+  function handleCreateLocalProfile({ name, color, pin }) {
+    if (!session) return;
+    const res = createLocalProfile(session, { name, color, pin });
+    activateProfile(res.session, res.profiles, true);
+  }
+
+  function handleUpdateProfile(profileId, patch) {
+    const res = updateProfile(profileId, patch);
+    if (!res) return;
+    profiles = res.profiles;
+    if (session && profileIdOf(session) === profileId) {
+      session = res.profile;
+      setActiveProfile(session);
+    }
+    notify(`Updated profile “${res.profile.userName}”`, 'success');
+  }
+
+  function handleRemoveProfile(profileId) {
+    const wasActive = session && profileIdOf(session) === profileId;
+    profiles = removeProfile(profileId);
+    if (wasActive) {
+      stopPlayback();
+      stopSocket();
+      resetSessionState();
+      if (profiles.length > 0) {
+        const next = switchProfile(profileIdOf(profiles[0]));
+        setActiveProfile(next);
+        loadProfilePrefs(profileIdOf(next));
+        session = next;
+      } else {
+        setActiveProfile(null);
+        session = null;
+        showProfilePicker = false;
+      }
+    }
+  }
+
+  function handleOpenProfilePicker() {
+    showProfilePicker = true;
+    changingServer = false;
+  }
+
+  function handleChangeServer() {
+    stopPlayback();
+    stopSocket();
+    resetSessionState();
     clearSession();
     session = null;
+    showProfilePicker = false;
+    changingServer = true;
   }
 
   $effect(() => {
@@ -28,12 +134,39 @@
   });
 </script>
 
-{#if session}
-  <div class:hidden={hideShell}>
-    <Shell {session} onlogout={handleLogout} />
-  </div>
+{#if session && !showProfilePicker && !changingServer}
+  {#key profileIdOf(session)}
+    <div class:hidden={hideShell}>
+      <Shell
+        {session}
+        {profiles}
+        onlogout={handleChangeServer}
+        onswitchprofile={handleSelectProfile}
+        onopenprofiles={handleOpenProfilePicker}
+        onremoveprofile={handleRemoveProfile}
+      />
+    </div>
+  {/key}
+{:else if session && showProfilePicker}
+  <ProfilePicker
+    baseSession={session}
+    activeProfileId={profileIdOf(session)}
+    {profiles}
+    onselect={handleSelectProfile}
+    oncreatelocal={handleCreateLocalProfile}
+    onupdateprofile={handleUpdateProfile}
+    onloginuser={handleLogin}
+    onremove={handleRemoveProfile}
+    onchangeserver={handleChangeServer}
+    oncancel={() => (showProfilePicker = false)}
+  />
 {:else}
-  <Login onlogin={handleLogin} />
+  <Login
+    onlogin={handleLogin}
+    {profiles}
+    onselectprofile={handleSelectProfile}
+    onremoveprofile={handleRemoveProfile}
+  />
 {/if}
 
 {#if player.starting}

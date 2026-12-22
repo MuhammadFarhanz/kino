@@ -1502,6 +1502,7 @@ dependencies = [
 name = "kino"
 version = "0.2.2"
 dependencies = [
+ "cc",
  "dbus",
  "gdkx11",
  "gtk",
@@ -1511,6 +1512,8 @@ dependencies = [
  "tauri",
  "tauri-build",
  "webkit2gtk",
+ "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
