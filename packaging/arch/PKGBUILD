@@ -1,6 +1,6 @@
 # Maintainer: Muhammad Farhan <https://github.com/MuhammadFarhanz/kino>
 pkgname=kino-bin
-pkgver=0.2.2
+pkgver=0.2.3
 pkgrel=1
 pkgdesc="A fast, cinema-style desktop client for Jellyfin"
 arch=('x86_64')
