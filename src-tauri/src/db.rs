@@ -61,8 +61,10 @@ unsafe fn open_api() -> Result<Api, String> {
                 list.push(dir.join("sqlite3.dll").to_string_lossy().into_owned());
             }
         }
-        list.push("sqlite3.dll".to_string());
+        // Prefer the inbox Windows system SQLite (System32\winsqlite3.dll) over
+        // arbitrary `sqlite3.dll` copies on PATH (e.g. MinGW / Strawberry Perl).
         list.push("winsqlite3.dll".to_string());
+        list.push("sqlite3.dll".to_string());
         list
     };
     for name in candidates {
@@ -101,6 +103,9 @@ unsafe fn open_api() -> Result<Api, String> {
 }
 
 fn error_of(api: &Api, db: Db) -> String {
+    if db.is_null() {
+        return "unknown SQLite error".to_string();
+    }
     unsafe {
         let pointer = (api.errmsg)(db);
         if pointer.is_null() {
@@ -220,12 +225,14 @@ pub fn put(key: &str, body: &str, ttl_seconds: i64) {
         .unwrap_or(0)
         + ttl_seconds.max(0);
 
+    let c_key = CString::new(key).ok();
+    let c_body = CString::new(body).ok();
     unsafe {
-        if let Ok(c_key) = CString::new(key) {
-            (api.bind_text)(stmt, 1, c_key.as_ptr(), c_key.as_bytes().len() as c_int, SQLITE_TRANSIENT);
+        if let Some(ref k) = c_key {
+            (api.bind_text)(stmt, 1, k.as_ptr(), k.as_bytes().len() as c_int, SQLITE_TRANSIENT);
         }
-        if let Ok(c_body) = CString::new(body) {
-            (api.bind_text)(stmt, 2, c_body.as_ptr(), c_body.as_bytes().len() as c_int, SQLITE_TRANSIENT);
+        if let Some(ref b) = c_body {
+            (api.bind_text)(stmt, 2, b.as_ptr(), b.as_bytes().len() as c_int, SQLITE_TRANSIENT);
         }
         (api.bind_int64)(stmt, 3, expires);
         (api.step)(stmt);
