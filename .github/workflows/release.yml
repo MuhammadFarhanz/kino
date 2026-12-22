@@ -278,20 +278,10 @@ jobs:
           path: Kino-*-x86_64.flatpak
 
   build-macos:
-    name: Build macOS DMG (${{ matrix.label }})
+    name: Build macOS DMGs (Apple Silicon + Intel)
     needs: prepare
     if: github.event_name != 'workflow_dispatch' || inputs.build_macos
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: Apple Silicon
-            arch: aarch64
-            target: aarch64-apple-darwin
-          - label: Intel
-            arch: x86_64
-            target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v4
         with:
@@ -307,7 +297,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -317,29 +307,32 @@ jobs:
         run: npm ci
 
       - name: Run Rust unit tests
-        if: matrix.arch == 'aarch64'
         run: npm run test:rust
 
-      - name: Build Tauri macOS app bundle (${{ matrix.target }})
-        run: npm run tauri build -- --bundles app --target ${{ matrix.target }}
+      - name: Build Tauri macOS app bundles (aarch64 + x86_64)
+        run: |
+          npm run tauri build -- --bundles app --target aarch64-apple-darwin
+          npm run tauri build -- --bundles app --target x86_64-apple-darwin
 
-      - name: Bundle universal libmpv and package self-contained DMG
+      - name: Bundle universal libmpv and package self-contained DMGs
         run: |
           set -euo pipefail
           VERSION="${{ needs.prepare.outputs.version }}"
-          ARCH="${{ matrix.arch }}"
-          TARGET="${{ matrix.target }}"
           chmod +x scripts/bundle-macos-libmpv.sh
           ./scripts/bundle-macos-libmpv.sh \
-            "src-tauri/target/${TARGET}/release/bundle/macos/Kino.app" \
+            "src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Kino.app" \
             --libmpv /Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib \
-            --dmg "Kino_${VERSION}_${ARCH}.dmg"
-          ls -lh "Kino_${VERSION}_${ARCH}.dmg"
+            --dmg "Kino_${VERSION}_aarch64.dmg"
+          ./scripts/bundle-macos-libmpv.sh \
+            "src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Kino.app" \
+            --libmpv /Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib \
+            --dmg "Kino_${VERSION}_x86_64.dmg"
+          ls -lh "Kino_${VERSION}_aarch64.dmg" "Kino_${VERSION}_x86_64.dmg"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-bundle-${{ matrix.arch }}
-          path: Kino_*_${{ matrix.arch }}.dmg
+          name: macos-bundles
+          path: Kino_*.dmg
 
   build-windows:
     name: Build Windows (${{ matrix.label }})
@@ -453,13 +446,7 @@ jobs:
       - uses: actions/download-artifact@v4
         if: needs.build-macos.result == 'success'
         with:
-          name: macos-bundle-aarch64
-          path: release-assets
-
-      - uses: actions/download-artifact@v4
-        if: needs.build-macos.result == 'success'
-        with:
-          name: macos-bundle-x86_64
+          name: macos-bundles
           path: release-assets
 
       - uses: actions/download-artifact@v4
