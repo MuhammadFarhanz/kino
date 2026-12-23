@@ -11,7 +11,7 @@
     notify,
     requestSearchFocus
   } from './state.svelte.js';
-  import { invoke, isTauri } from './tauri.js';
+  import { invoke, isTauri, isMobile } from './tauri.js';
     import { player, initPlayback, startPlayback, stopPlayback } from './playback.svelte.js';
   import { profileIdOf } from './session.js';
   import { startSocket, stopSocket, playerCommand, playstateToCommand } from './socket.js';
@@ -418,10 +418,38 @@
 
     startSocket(session, onSocketMessage);
 
+    // Handle Android hardware / gesture back button cleanly inside the app.
+    const onPopState = () => {
+      if (player.embedded || player.starting) {
+        stopPlayback();
+        window.history.pushState({ kino: true }, '');
+        return;
+      }
+      if (ui.detail) {
+        closeDetail();
+        window.history.pushState({ kino: true }, '');
+        return;
+      }
+      if (ui.sidebarOpen) {
+        ui.sidebarOpen = false;
+        window.history.pushState({ kino: true }, '');
+        return;
+      }
+      if (ui.history.length > 0) {
+        back();
+        window.history.pushState({ kino: true }, '');
+      }
+    };
+    if (isMobile) {
+      window.history.pushState({ kino: true }, '');
+      window.addEventListener('popstate', onPopState);
+    }
+
     window.addEventListener('keydown', onKey);
     return () => {
       disposed = true;
       window.removeEventListener('keydown', onKey);
+      if (isMobile) window.removeEventListener('popstate', onPopState);
       cleanupPlayback();
       stopSocket();
       if (refreshTimer) clearTimeout(refreshTimer);
@@ -438,7 +466,7 @@
 </script>
 
 <div
-  class="flex h-screen w-full overflow-hidden bg-background text-foreground {ui.prefs.reduceMotion
+  class="flex h-[100dvh] w-full overflow-hidden bg-background text-foreground {ui.prefs.reduceMotion
     ? 'reduce-motion'
     : ''}"
 >
@@ -529,7 +557,11 @@
       </div>
     {/if}
 
-    <main id="main-scroll" bind:this={mainEl} class="relative min-h-0 flex-1 overflow-y-auto">
+    <main
+      id="main-scroll"
+      bind:this={mainEl}
+      class="relative min-h-0 flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]"
+    >
       {#if ui.route.name === 'home'}
         <Home {session} />
       {:else if ui.route.name === 'library'}

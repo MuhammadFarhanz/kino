@@ -35,6 +35,11 @@ on:
         required: false
         default: true
         type: boolean
+      build_android:
+        description: 'Build Android APK (ARM64)'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -423,16 +428,114 @@ jobs:
           name: windows-bundle-${{ matrix.short_arch }}
           path: release-windows/*
 
+  build-android:
+    name: Build Android APK (ARM64)
+    needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.build_android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Configure Android SDK & NDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK_DIR=$(find "$SDK_ROOT/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK_DIR" ]; then
+            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+            NDK_DIR="$SDK_ROOT/ndk/27.2.12479018"
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Initialize & configure Android project
+        run: npm run android:init
+
+      - name: Build Android APK (aarch64)
+        run: npm run tauri android build -- --apk true --aab false --target aarch64
+
+      - name: Sign and collect Android APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.prepare.outputs.version }}"
+          APK_SRC=$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)
+          if [ -z "$APK_SRC" ]; then
+            echo "No APK found in build outputs" >&2
+            exit 1
+          fi
+          mkdir -p release-android
+          OUT_APK="release-android/Kino_${VERSION}_android-arm64.apk"
+
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          ZIPALIGN="$BUILD_TOOLS/zipalign"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            PASS="${KEYSTORE_PASS}"
+            ALIAS="${KEY_ALIAS}"
+            KPASS="${KEY_PASS:-$KEYSTORE_PASS}"
+          else
+            keytool -genkeypair -v -keystore release.keystore \
+              -alias kino -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android \
+              -dname "CN=Kino, O=Kino, C=US"
+            PASS="android"
+            ALIAS="kino"
+            KPASS="android"
+          fi
+
+          "$ZIPALIGN" -f -p 4 "$APK_SRC" aligned.apk
+          "$APKSIGNER" sign --ks release.keystore --ks-pass "pass:${PASS}" \
+            --ks-key-alias "$ALIAS" --key-pass "pass:${KPASS}" \
+            --out "$OUT_APK" aligned.apk
+          rm -f release.keystore aligned.apk "${OUT_APK}.idsig"
+          ls -lh release-android/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-bundles
+          path: release-android/*
+
   publish-release:
     name: Publish GitHub Release
-    needs: [prepare, build-linux-native, build-flatpak, build-macos, build-windows]
+    needs: [prepare, build-linux-native, build-flatpak, build-macos, build-windows, build-android]
     if: >-
       always() &&
       needs.prepare.result == 'success' &&
       (needs.build-linux-native.result == 'success' || needs.build-linux-native.result == 'skipped') &&
       (needs.build-flatpak.result == 'success' || needs.build-flatpak.result == 'skipped') &&
       (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') &&
-      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped')
+      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') &&
+      (needs.build-android.result == 'success' || needs.build-android.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -469,6 +572,12 @@ jobs:
           name: windows-bundle-arm64
           path: release-assets
 
+      - uses: actions/download-artifact@v4
+        if: needs.build-android.result == 'success'
+        with:
+          name: android-bundles
+          path: release-assets
+
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
@@ -484,6 +593,10 @@ jobs:
           name: Kino ${{ needs.prepare.outputs.tag }}
           generate_release_notes: true
           body: |
+            ## Android Downloads
+
+            - **Android (ARM64, Android 7.0+):** Download `Kino_*_android-arm64.apk` and install it on your device.
+
             ## Windows Downloads
 
             - **Windows x64 (`x86_64`, bundles `libmpv` + codecs):** Download `Kino_*_x64-setup.exe` (NSIS installer), `Kino_*_x64_en-US.msi` (MSI installer), or `Kino_*_x64-portable.zip`.

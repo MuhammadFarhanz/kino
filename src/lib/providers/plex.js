@@ -5,6 +5,7 @@
 // Direct Play pipeline works identically to Jellyfin.
 
 import { alternateServerUrl, getDeviceId, normalizeServerUrl } from '../session.js';
+import { isAndroid } from '../tauri.js';
 
 const TICKS_PER_MS = 10_000;
 
@@ -14,8 +15,8 @@ function plexHeaders(client, deviceId, token) {
     'X-Plex-Product': client.name,
     'X-Plex-Version': client.version,
     'X-Plex-Client-Identifier': deviceId,
-    'X-Plex-Platform': 'Desktop',
-    'X-Plex-Device': 'Desktop'
+    'X-Plex-Platform': isAndroid ? 'Android' : 'Desktop',
+    'X-Plex-Device': isAndroid ? 'Android' : 'Desktop'
   };
   if (token) headers['X-Plex-Token'] = token;
   return headers;

@@ -5,6 +5,8 @@
   import Icon from './lib/Icon.svelte';
   import PlayerOverlay from './lib/PlayerOverlay.svelte';
   import PlayerHud from './lib/PlayerHud.svelte';
+  import WebPlayer from './lib/WebPlayer.svelte';
+  import { useWebPlayer } from './lib/tauri.js';
   import {
     loadSession,
     loadProfiles,
@@ -173,7 +175,11 @@
   <PlayerOverlay />
 {/if}
 
-<PlayerHud inline={true} />
+{#if useWebPlayer}
+  <WebPlayer />
+{:else}
+  <PlayerHud inline={true} />
+{/if}
 
 <!-- Toasts -->
 <div

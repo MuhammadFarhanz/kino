@@ -9,6 +9,7 @@
     notify
   } from './state.svelte.js';
   import { cacheClear } from './cache.js';
+  import { isMobile } from './tauri.js';
   import { hostOf } from './format.js';
   import { profileColorFor, profileIdOf, serverTypeLabel } from './session.js';
   import { clearProfileWatchHistory, getProfileStats, recentSearchesKey } from './profileData.js';
@@ -376,25 +377,27 @@
     <section>
       <h3 class="label-silk mb-2.5 text-muted-foreground">Playback</h3>
       <div class="divide-y rounded-lg border bg-card">
-        <div class={row}>
-          <div>
-            <p class={label}>Player HUD</p>
-            <p class={hint}>
-              Svelte overlay or native mpv Lua OSD (lowest GPU overhead for 4K remuxes). You can
-              also switch live inside the player with <kbd class={kbd}>H</kbd>.
-            </p>
+        {#if !isMobile}
+          <div class={row}>
+            <div>
+              <p class={label}>Player HUD</p>
+              <p class={hint}>
+                Svelte overlay or native mpv Lua OSD (lowest GPU overhead for 4K remuxes). You can
+                also switch live inside the player with <kbd class={kbd}>H</kbd>.
+              </p>
+            </div>
+            <Select
+              class="w-40"
+              bind:value={ui.prefs.hudMode}
+              onValueChange={onPrefChange}
+              options={[
+                { value: 'svelte', label: 'Svelte HUD' },
+                { value: 'lua', label: 'Lua HUD (Native)' }
+              ]}
+              aria-label="Player HUD"
+            />
           </div>
-          <Select
-            class="w-40"
-            bind:value={ui.prefs.hudMode}
-            onValueChange={onPrefChange}
-            options={[
-              { value: 'svelte', label: 'Svelte HUD' },
-              { value: 'lua', label: 'Lua HUD (Native)' }
-            ]}
-            aria-label="Player HUD"
-          />
-        </div>
+        {/if}
 
         <div class={row}>
           <div>

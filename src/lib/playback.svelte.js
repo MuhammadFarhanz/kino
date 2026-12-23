@@ -1,4 +1,4 @@
-import { invoke, listen, isTauri } from './tauri.js';
+import { invoke, listen, isTauri, useWebPlayer } from './tauri.js';
 import {
   backdropUrl,
   getPlayback,
@@ -20,7 +20,8 @@ export const player = $state({
   embedded: false,
   standalone: false,
   item: null,
-  backdrop: null
+  backdrop: null,
+  web: null
 });
 
 let session = null;
@@ -28,6 +29,63 @@ let activePlayback = null;
 let transitioningNext = false;
 let startSeq = 0;
 let closeSeq = 0;
+let webPlayerHandlers = null;
+
+export function registerWebPlayerHandlers(handlers) {
+  webPlayerHandlers = handlers;
+  return () => {
+    if (webPlayerHandlers === handlers) {
+      webPlayerHandlers = null;
+    }
+  };
+}
+
+export function sendWebPlayerCommand(command) {
+  webPlayerHandlers?.onCommand?.(command);
+}
+
+export function onWebProgress(posSec, _durSec, isPaused) {
+  if (!activePlayback || transitioningNext) return;
+  const positionTicks = Math.max(0, Math.floor((posSec ?? 0) * 10_000_000));
+  reportPlaybackProgress(session, { ...activePlayback, positionTicks, isPaused });
+}
+
+export function onWebNextRequested(posSec = 0, durSec = 0, started = true) {
+  const current = activePlayback;
+  if (!current || transitioningNext) return;
+  transitioningNext = true;
+  finalizePlayback(current, posSec, durSec, started);
+
+  const next = current.nextItem;
+  if (next) {
+    startPlayback(session, next, current.queue, { reuse: true });
+  } else {
+    transitioningNext = false;
+    stopPlayback();
+  }
+}
+
+export function onWebClosed(posSec = 0, durSec = 0, wantNext = false, started = false) {
+  closeSeq++;
+  const current = activePlayback;
+  activePlayback = null;
+  transitioningNext = false;
+  player.embedded = false;
+  player.standalone = false;
+  player.starting = false;
+  player.item = null;
+  player.backdrop = null;
+  player.web = null;
+  if (!current) return;
+
+  const { completed } = finalizePlayback(current, posSec, durSec, started);
+  const next = current.nextItem;
+  if (started && next && (wantNext || (completed && ui.prefs.autoplayNext))) {
+    startPlayback(session, next, current.queue);
+  } else if (started && completed) {
+    notify(`Finished “${current.title}”`, 'success');
+  }
+}
 
 const SUB_SCALE = { small: 0.8, normal: 1, large: 1.25, huge: 1.5 };
 const SUB_POS = { bottom: 100, raised: 90, high: 80 };
@@ -91,6 +149,17 @@ function finalizePlayback(current, posSec, durSec, started) {
 
 async function pushNextMetadata(nextItem) {
   const meta = nextEpisodeMeta(nextItem);
+  if (useWebPlayer) {
+    if (player.web) {
+      player.web = {
+        ...player.web,
+        hasNext: Boolean(nextItem),
+        nextTitle: meta.title,
+        nextSubtitle: meta.subtitle
+      };
+    }
+    return;
+  }
   try {
     await Promise.all([
       invoke('player_set_user_data', { key: 'next-title', value: meta.title ?? '' }),
@@ -105,7 +174,9 @@ async function pushNextMetadata(nextItem) {
 // Register the native player listeners. Returns a cleanup function.
 export async function initPlayback(nextSession) {
   session = nextSession;
-  if (!isTauri) return () => {};
+  if (!isTauri || useWebPlayer) return () => {
+    session = null;
+  };
 
   const offStarted = await listen('player-started', (event) => {
     player.starting = false;
@@ -214,10 +285,6 @@ export async function initPlayback(nextSession) {
 
 export async function startPlayback(s, rawItem, queue = null, { reuse = false } = {}) {
   if (!s || !rawItem) return;
-  if (!isTauri) {
-    notify('Video playback is only available in the desktop app.', 'info');
-    return;
-  }
   if (player.starting && !reuse) return;
 
   const my = ++startSeq;
@@ -274,33 +341,63 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
     const closeMark = closeSeq;
     const poster = imageUrl(s, item, 256, 384) ?? '';
 
-    await invoke('play', {
-      url: playback.url,
-      title: item.Name ?? 'Kino',
-      subtitle: playbackSubtitle(item) || null,
-      palette,
-      theme,
-      backdrop: player.backdrop || null,
-      playbackMode,
-      hasNext: Boolean(nextItem),
-      nextTitle: nextMeta.title,
-      nextSubtitle: nextMeta.subtitle,
-      autoplayNext: Boolean(ui.prefs.autoplayNext),
-      reduceMotion: Boolean(ui.prefs.reduceMotion),
-      startSeconds,
-      subtitles: playback.subtitles,
-      segments: segmentParam(playback.segments),
-      subtitleScale: SUB_SCALE[ui.prefs.subSize] ?? 1,
-      subtitlePosition: SUB_POS[ui.prefs.subPosition] ?? 100,
-      subtitleBackground: ui.prefs.subBackground ?? 'shadow',
-      audioLang: ui.prefs.preferredAudioLang || null,
-      subtitleLang: ui.prefs.preferredSubtitleLang || null,
-      itemId: item.Id,
-      seriesId: item.SeriesId || null,
-      posterUrl: poster,
-      reuse,
-      hudMode
-    });
+    if (useWebPlayer) {
+      player.web = {
+        url: playback.url,
+        title: item.Name ?? 'Kino',
+        subtitle: playbackSubtitle(item) || null,
+        backdrop: player.backdrop || null,
+        posterUrl: poster,
+        playbackMode,
+        hasNext: Boolean(nextItem),
+        nextTitle: nextMeta.title,
+        nextSubtitle: nextMeta.subtitle,
+        autoplayNext: Boolean(ui.prefs.autoplayNext),
+        reduceMotion: Boolean(ui.prefs.reduceMotion),
+        startSeconds,
+        subtitles: playback.subtitles ?? [],
+        segments: playback.segments ?? [],
+        subtitleScale: SUB_SCALE[ui.prefs.subSize] ?? 1,
+        subtitlePosition: SUB_POS[ui.prefs.subPosition] ?? 100,
+        subtitleBackground: ui.prefs.subBackground ?? 'shadow',
+        audioLang: ui.prefs.preferredAudioLang || null,
+        subtitleLang: ui.prefs.preferredSubtitleLang || null,
+        itemId: item.Id,
+        seriesId: item.SeriesId || null,
+        item
+      };
+      player.starting = false;
+      player.embedded = true;
+      player.standalone = false;
+    } else {
+      await invoke('play', {
+        url: playback.url,
+        title: item.Name ?? 'Kino',
+        subtitle: playbackSubtitle(item) || null,
+        palette,
+        theme,
+        backdrop: player.backdrop || null,
+        playbackMode,
+        hasNext: Boolean(nextItem),
+        nextTitle: nextMeta.title,
+        nextSubtitle: nextMeta.subtitle,
+        autoplayNext: Boolean(ui.prefs.autoplayNext),
+        reduceMotion: Boolean(ui.prefs.reduceMotion),
+        startSeconds,
+        subtitles: playback.subtitles,
+        segments: segmentParam(playback.segments),
+        subtitleScale: SUB_SCALE[ui.prefs.subSize] ?? 1,
+        subtitlePosition: SUB_POS[ui.prefs.subPosition] ?? 100,
+        subtitleBackground: ui.prefs.subBackground ?? 'shadow',
+        audioLang: ui.prefs.preferredAudioLang || null,
+        subtitleLang: ui.prefs.preferredSubtitleLang || null,
+        itemId: item.Id,
+        seriesId: item.SeriesId || null,
+        posterUrl: poster,
+        reuse,
+        hudMode
+      });
+    }
 
     if (my !== startSeq) {
       invoke('stop_playback').catch(() => {});
@@ -358,11 +455,28 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
     player.standalone = false;
     player.item = null;
     player.backdrop = null;
+    player.web = null;
     notify(`Could not play: ${err?.message ?? err}`, 'error');
   }
 }
 
 export async function stopPlayback() {
+  if (useWebPlayer) {
+    transitioningNext = false;
+    startSeq++;
+    if (webPlayerHandlers?.onStop && player.web) {
+      webPlayerHandlers.onStop();
+    } else {
+      activePlayback = null;
+      player.starting = false;
+      player.embedded = false;
+      player.standalone = false;
+      player.item = null;
+      player.backdrop = null;
+      player.web = null;
+    }
+    return;
+  }
   const wasStarting = player.starting;
   transitioningNext = false;
   startSeq++;

@@ -221,7 +221,7 @@
 
 <header
   class={cn(
-    'flex h-14 shrink-0 items-center gap-2 border-b px-3 sm:px-5',
+    'flex min-h-14 shrink-0 items-center gap-2 border-b px-3 pt-[env(safe-area-inset-top)] sm:px-5',
     mobileOnly && 'md:hidden',
     overlay
       ? 'absolute inset-x-0 top-0 z-30 border-transparent bg-gradient-to-b from-black/80 via-black/35 to-transparent'

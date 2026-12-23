@@ -4,8 +4,9 @@
 // `/emby` by default (or root on older installs). Both share the same item
 // schema, authentication flow, playback info, and session reporting.
 
-import { deviceProfile, MAX_BITRATE } from '../device.js';
+import { deviceProfile, MAX_BITRATE, ANDROID_MAX_BITRATE } from '../device.js';
 import { alternateServerUrl, getDeviceId, normalizeServerUrl } from '../session.js';
+import { isAndroid } from '../tauri.js';
 
 function apiPrefix(session) {
   if (typeof session?.apiPrefix === 'string') return session.apiPrefix;
@@ -15,7 +16,7 @@ function apiPrefix(session) {
 function authHeader(client, deviceId, token) {
   const parts = [
     `Client="${client.name}"`,
-    `Device="Desktop"`,
+    `Device="${isAndroid ? 'Android' : 'Desktop'}"`,
     `DeviceId="${deviceId}"`,
     `Version="${client.version}"`
   ];
@@ -639,13 +640,13 @@ export function getPlaybackInfo(client, session, item) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       UserId: session.userId,
-      MaxStreamingBitrate: MAX_BITRATE,
+      MaxStreamingBitrate: isAndroid ? ANDROID_MAX_BITRATE : MAX_BITRATE,
       DeviceProfile: deviceProfile()
     })
   });
 }
 
-function subtitleUrl(session, itemId, sourceId, index, format = 'ass') {
+function subtitleUrl(session, itemId, sourceId, index, format = isAndroid ? 'vtt' : 'ass') {
   const path = `${apiPrefix(session)}/Videos/${itemId}/${sourceId}/Subtitles/${index}/Stream.${format}`;
   return appendParams(`${session.server}${path}`, {
     api_key: session.token,
@@ -658,9 +659,30 @@ function externalTextSubtitleStreams(source) {
     (stream) =>
       stream.Type === 'Subtitle' &&
       stream.IsTextSubtitleStream &&
-      stream.IsExternal === true &&
+      (isAndroid || stream.IsExternal === true) &&
       stream.SupportsExternalStream
   );
+}
+
+function collectSubtitleTracks(session, item, source) {
+  const subtitles = [];
+  if (!source?.Id) return subtitles;
+  const streams = externalTextSubtitleStreams(source)
+    .slice()
+    .sort((a, b) => Number(Boolean(b.IsDefault)) - Number(Boolean(a.IsDefault)))
+    .slice(0, 16);
+  for (const stream of streams) {
+    const title =
+      stream.DisplayTitle || stream.Title || stream.Language || `Subtitle ${stream.Index}`;
+    const lang = stream.Language || '';
+    subtitles.push([
+      subtitleUrl(session, item.Id, source.Id, stream.Index),
+      String(title),
+      String(lang),
+      Boolean(stream.IsDefault)
+    ]);
+  }
+  return subtitles;
 }
 
 export async function getPlayback(client, session, item) {
@@ -687,7 +709,8 @@ export async function getPlayback(client, session, item) {
   if (method === 'ServerTranscode' && source?.TranscodingUrl) {
     const raw = `${session.server}${source.TranscodingUrl}`;
     const url = /[?&]api_key=/.test(raw) ? raw : appendParams(raw, { api_key: session.token });
-    return { url, method, subtitles: [], segments, mediaSourceId, playSessionId, source };
+    const subtitles = isAndroid ? collectSubtitleTracks(session, item, source) : [];
+    return { url, method, subtitles, segments, mediaSourceId, playSessionId, source };
   }
   method = 'DirectPlay';
 
@@ -696,24 +719,7 @@ export async function getPlayback(client, session, item) {
     params
   );
 
-  const subtitles = [];
-  if (source?.Id) {
-    const streams = externalTextSubtitleStreams(source)
-      .slice()
-      .sort((a, b) => Number(Boolean(b.IsDefault)) - Number(Boolean(a.IsDefault)))
-      .slice(0, 16);
-    for (const stream of streams) {
-      const title =
-        stream.DisplayTitle || stream.Title || stream.Language || `Subtitle ${stream.Index}`;
-      const lang = stream.Language || '';
-      subtitles.push([
-        subtitleUrl(session, item.Id, source.Id, stream.Index),
-        String(title),
-        String(lang),
-        Boolean(stream.IsDefault)
-      ]);
-    }
-  }
+  const subtitles = collectSubtitleTracks(session, item, source);
 
   return { url, method, subtitles, segments, mediaSourceId, playSessionId, source };
 }

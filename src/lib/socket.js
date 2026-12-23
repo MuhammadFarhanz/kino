@@ -1,4 +1,5 @@
-import { invoke } from './tauri.js';
+import { invoke, useWebPlayer } from './tauri.js';
+import { sendWebPlayerCommand } from './playback.svelte.js';
 
 // A live socket to the Jellyfin server. The app keeps one open for the whole
 // session: it gets playback progress from other devices, "Continue Watching"
@@ -150,6 +151,10 @@ export function stopSocket() {
 // command string (e.g. "cycle pause", "seek 30 relative", "quit").
 export async function playerCommand(command) {
   if (!command) return;
+  if (useWebPlayer) {
+    sendWebPlayerCommand(command);
+    return;
+  }
   try {
     await invoke('player_command', { command });
   } catch {

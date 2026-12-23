@@ -56,6 +56,11 @@ Download the latest release from the [GitHub Releases](https://github.com/Muhamm
   ```
   Override the library path with `KINO_LIBMPV_PATH=/path/to/libmpv.so.2` if you prefer a system `libmpv`.
 
+### Android (Android 7.0+ / API 24+)
+
+- Download `Kino_*_android-arm64.apk` from the [GitHub Releases](https://github.com/MuhammadFarhanz/kino/releases) page and install it on your Android device.
+- Includes touch-friendly cinema playback (Direct Play + automatic HLS streaming via `hls.js`), subtitles (server WebVTT + Stremio plugins), Skip Intro/Recap, and Android MediaSession lock-screen controls.
+
 ## Building from Source
 
 - [Node.js](https://nodejs.org/) 18+
@@ -78,6 +83,13 @@ npm run tauri build
 ```
 
 Installers are written to `src-tauri/target/release/bundle/`.
+
+To build for Android (requires JDK 17+, Android SDK, Android NDK, and `rustup target add aarch64-linux-android`):
+
+```sh
+npm run android:init
+npm run android:build
+```
 
 ## Player Shortcuts
 

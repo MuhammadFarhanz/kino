@@ -7,9 +7,23 @@ export const isTauri =
   typeof window !== 'undefined' &&
   ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
 
+export const isAndroid =
+  typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+
+export const isIOS =
+  typeof navigator !== 'undefined' &&
+  (/iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+export const isMobile = isAndroid || isIOS;
+
+// On mobile (Android/iOS) or plain browser preview, use the built-in HTML5 +
+// HLS.js touch cinema player instead of desktop libmpv.
+export const useWebPlayer = !isTauri || isMobile;
+
 export async function invoke(command, args) {
   if (!isTauri) {
-    throw new Error('This action is only available in the desktop app.');
+    throw new Error('This action is only available in the app.');
   }
   return tauriInvoke(command, args);
 }

@@ -99,7 +99,7 @@
 
 <aside
   class={cn(
-    'fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width,transform] duration-200 ease-out',
+    'fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-sidebar-foreground transition-[width,transform] duration-200 ease-out',
     drawerOnly
       ? 'md:hidden'
       : cn('md:static md:translate-x-0', collapsed ? 'md:w-14' : 'md:w-56'),

@@ -8,6 +8,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "android:init": "tauri android init --ci && node scripts/configure-android.mjs",
+    "android:dev": "node scripts/configure-android.mjs && tauri android dev",
+    "android:build": "node scripts/configure-android.mjs && tauri android build --apk true --aab false",
     "bundle:macos": "bash scripts/bundle-macos-libmpv.sh src-tauri/target/release/bundle/macos/Kino.app",
     "test": "node scripts/run-tests.mjs",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
@@ -22,6 +25,7 @@
     "@tauri-apps/api": "^2.13.0",
     "bits-ui": "^2.24.1",
     "clsx": "^2.1.1",
+    "hls.js": "^1.7.5",
     "tailwind-merge": "^3.7.3",
     "tw-animate-css": "^1.5.0"
   },
