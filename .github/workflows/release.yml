@@ -281,7 +281,9 @@ jobs:
     name: Build macOS DMGs (Apple Silicon + Intel)
     needs: prepare
     if: github.event_name != 'workflow_dispatch' || inputs.build_macos
-    runs-on: macos-latest
+    # macos-15 (arm64) has better capacity than the macos-latest/macos-26 pool.
+    # Both DMGs are cross-compiled in this single job so we only need one runner.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -318,13 +320,17 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${{ needs.prepare.outputs.version }}"
+          ARM_APP="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Kino.app"
+          INTEL_APP="src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Kino.app"
           chmod +x scripts/bundle-macos-libmpv.sh
+          lipo -archs "${ARM_APP}/Contents/MacOS/Kino" | grep -qw arm64
+          lipo -archs "${INTEL_APP}/Contents/MacOS/Kino" | grep -qw x86_64
           ./scripts/bundle-macos-libmpv.sh \
-            "src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Kino.app" \
+            "${ARM_APP}" \
             --libmpv /Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib \
             --dmg "Kino_${VERSION}_aarch64.dmg"
           ./scripts/bundle-macos-libmpv.sh \
-            "src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Kino.app" \
+            "${INTEL_APP}" \
             --libmpv /Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib \
             --dmg "Kino_${VERSION}_x86_64.dmg"
           ls -lh "Kino_${VERSION}_aarch64.dmg" "Kino_${VERSION}_x86_64.dmg"
@@ -423,8 +429,10 @@ jobs:
     if: >-
       always() &&
       needs.prepare.result == 'success' &&
-      !contains(needs.*.result, 'failure') &&
-      !contains(needs.*.result, 'cancelled')
+      (needs.build-linux-native.result == 'success' || needs.build-linux-native.result == 'skipped') &&
+      (needs.build-flatpak.result == 'success' || needs.build-flatpak.result == 'skipped') &&
+      (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') &&
+      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

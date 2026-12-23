@@ -167,6 +167,30 @@ done
 
 echo "Bundled $(wc -l < "$SEEN_FILE" | tr -d ' ') dylibs into ${FRAMEWORKS_DIR}"
 
+# Verify every bundled dylib contains the architecture(s) of the app executable.
+# This prevents shipping an Intel DMG with an arm64-only libmpv (or vice versa).
+APP_EXECUTABLE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${APP_BUNDLE}/Contents/Info.plist" 2>/dev/null || true)"
+if [ -z "$APP_EXECUTABLE_NAME" ]; then
+  APP_EXECUTABLE_NAME="$(basename "$APP_BUNDLE" .app)"
+fi
+APP_BINARY="${APP_BUNDLE}/Contents/MacOS/${APP_EXECUTABLE_NAME}"
+if [ ! -f "$APP_BINARY" ]; then
+  echo "Error: app executable not found at ${APP_BINARY}" >&2
+  exit 1
+fi
+APP_ARCHS="$(lipo -archs "$APP_BINARY")"
+for dylib in "$FRAMEWORKS_DIR"/*.dylib; do
+  [ -f "$dylib" ] || continue
+  DYLIB_ARCHS="$(lipo -archs "$dylib")"
+  for arch in $APP_ARCHS; do
+    if ! printf '%s\n' "$DYLIB_ARCHS" | tr ' ' '\n' | grep -Fxq "$arch"; then
+      echo "Error: $(basename "$dylib") is missing required architecture '${arch}' (app: ${APP_ARCHS}; dylib: ${DYLIB_ARCHS})" >&2
+      exit 1
+    fi
+  done
+done
+echo "Verified bundled dylibs contain app architecture(s): ${APP_ARCHS}"
+
 # Ad-hoc sign all bundled dylibs and re-sign the app bundle so dyld/macOS accepts them.
 SIGN_ID="${APPLE_SIGNING_IDENTITY:--}"
 find "$FRAMEWORKS_DIR" -maxdepth 1 -name '*.dylib' -exec codesign --force --sign "$SIGN_ID" {} \;
