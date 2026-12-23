@@ -1,4 +1,4 @@
-name: Release Linux, macOS & Windows
+name: Release Linux, macOS, Windows & Android
 
 on:
   push:
@@ -475,7 +475,7 @@ jobs:
         run: npm run android:init
 
       - name: Build Android APK (aarch64)
-        run: npm run tauri android build -- --apk true --aab false --target aarch64
+        run: npx tauri android build --apk --target aarch64 --ci
 
       - name: Sign and collect Android APK
         env:

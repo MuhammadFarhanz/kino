@@ -28,7 +28,7 @@ mod waygl;
 #[path = "winvideo.rs"]
 mod waygl;
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Return the current OS identifier ("linux", "macos", "windows", "android", etc.).
 #[tauri::command]
@@ -528,7 +528,6 @@ pub fn run() {
                 target_os = "android"
             ))]
             {
-                use tauri::Manager;
                 if let Ok(dir) = app.path().app_cache_dir() {
                     let _ = std::fs::create_dir_all(&dir);
                     if let Err(error) = db::init(&dir.join("cache.db")) {
@@ -555,7 +554,6 @@ pub fn run() {
                 // Expose now-playing info to the desktop (MPRIS on Linux, Now Playing on macOS, SMTC on Windows).
                 #[cfg(target_os = "windows")]
                 {
-                    use tauri::Manager;
                     hud::attach_main_window_hooks(app.handle());
                     if let Some(main_win) = app.get_webview_window("main") {
                         if let Ok(hwnd) = main_win.hwnd() {
