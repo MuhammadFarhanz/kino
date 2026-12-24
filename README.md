@@ -1,43 +1,41 @@
 # Kino
 
-A fast, cinema-style media client for **Jellyfin, Emby, Plex, and M3U playlists** built with Tauri, Svelte, and libmpv.
-
-> Independent client — not affiliated with Jellyfin, Emby, or Plex.
+A fast, cinema-style media client for **Jellyfin**, **Emby**, **Plex**, and **M3U/M3U8** playlists — built with Tauri, Svelte, and `libmpv`.
 
 ![Kino Home](screenshots/kino-home-full-2026-12-20T21-52-00.png)
 
-![Kino Detail View](screenshots/kino-detail-2026-12-20T21-53-44.png)
-
 ## Features
 
-- **Multi-server support** — connect to **Jellyfin**, **Emby**, **Plex Media Server** (Token or Plex.tv), or any **M3U / M3U8** playlist
-- **Direct play & hardware decoding** via embedded `libmpv` (no external player window)
-- **Subtitles** — native `libass` rendering for ASS/SSA/SRT plus Stremio-compatible subtitle plugins
-- **Browse & discover** — featured banner, Continue Watching, Next Up, filters, search (`Ctrl/⌘ + K`), and My List
-- **Desktop integration** — mini player (`P`), Linux MPRIS, macOS Now Playing, & Windows SMTC media controls, live WebSocket sync, and SQLite caching
+- **Multi-server** — connect to Jellyfin, Emby, Plex (X-Plex-Token or Plex.tv account), or any M3U/M3U8 playlist with grouped movies, series, and live streams
+- **Playback everywhere** — desktop direct play and hardware decoding in-app via `libmpv`; touch-friendly Android WebPlayer with direct play, automatic HLS streaming via `hls.js`, fullscreen, and lock-screen MediaSession controls
+- **Subtitles & audio** — ASS/SSA/SRT rendering via `libass` on desktop, server WebVTT and converted SRT/ASS tracks on Android, Stremio-compatible subtitle plugins, and track switching
+- **Skip intro & recap** — automatic or one-click skips from Jellyfin Intro Skipper (install and scan from Settings), Plex markers, and chapter segments
+- **Profiles** — saved server profiles, local profiles with isolated watch history and preferences, optional 4-digit PIN locks, and per-profile home layouts
+- **Browse & discover** — featured banner, Continue Watching, Next Up, Top Rated, Collections, My List, Recently Added, filters, sorting, and quick search (`Ctrl/⌘ + K`)
+- **Desktop integration** — media controls on Linux (MPRIS), macOS (Now Playing), and Windows (SMTC), live WebSocket progress sync, SQLite cache, mini player, playback speed, HDR tone mapping, and multiple themes
 
 ## Install
 
-Download the latest release from the [GitHub Releases](https://github.com/MuhammadFarhanz/kino/releases) page:
+Download the latest release from [GitHub Releases](https://github.com/MuhammadFarhanz/kino/releases).
 
 ### Windows (x64 & ARM64 — bundles `libmpv` + codecs)
 
-- **Installer (Recommended):** Run `Kino_*_x64-setup.exe` (or `Kino_*_arm64-setup.exe` on Windows ARM64, or `*.msi` on x64).
-- **Portable (`.zip`):** Extract `Kino_*_x64-portable.zip` (or `Kino_*_arm64-portable.zip`) and run `Kino.exe`.
-  Override the library path with `KINO_LIBMPV_PATH=C:\path\to\libmpv-2.dll` if needed.
+- **Installer:** run `Kino_*_x64-setup.exe` or `Kino_*_arm64-setup.exe` (or the x64 `.msi`)
+- **Portable:** extract `Kino_*_x64-portable.zip` or `Kino_*_arm64-portable.zip` and run `Kino.exe`
+- Override `libmpv` with `KINO_LIBMPV_PATH=C:\path\to\libmpv-2.dll` if needed
 
 ### macOS (Apple Silicon & Intel — bundles `libmpv` + codecs)
 
-- Open `Kino_*_aarch64.dmg` (Apple Silicon) or `Kino_*_x86_64.dmg` (Intel) and drag **Kino** into Applications.
+- Open `Kino_*_aarch64.dmg` (Apple Silicon) or `Kino_*_x86_64.dmg` (Intel) and drag **Kino** into Applications
 
 ### Linux
 
-- **All Distros — Flatpak (Recommended, bundles `libmpv` + codecs):**
+- **Flatpak (recommended — bundles `libmpv` + codecs):**
   ```sh
   flatpak install --user ./Kino-*-x86_64.flatpak
   flatpak run dev.freebuff.kino
   ```
-- **Ubuntu / Debian / Mint / Pop!\_OS (`.deb`):**
+- **Debian / Ubuntu / Mint / Pop!_OS (`.deb`):**
   ```sh
   sudo apt install ./kino_*_amd64.deb
   ```
@@ -45,44 +43,45 @@ Download the latest release from the [GitHub Releases](https://github.com/Muhamm
   ```sh
   sudo dnf install ./kino-*.x86_64.rpm
   ```
-  *(On openSUSE: `sudo zypper install ./kino-*.x86_64.rpm`. On Fedora, `mpv-libs` is installed automatically from the default repo; enable [RPM Fusion](https://rpmfusion.org/) or use the Flatpak if you need patent-encumbered codecs like HEVC/H.265.)*
+  On openSUSE use `sudo zypper install ./kino-*.x86_64.rpm`. Enable [RPM Fusion](https://rpmfusion.org/) or use the Flatpak for HEVC/H.265 codecs on Fedora.
 - **Arch Linux / EndeavourOS / CachyOS:**
   ```sh
   cd packaging/arch && makepkg -si
   ```
-- **Portable (`AppImage`, bundles `libmpv`):**
+- **Portable (`AppImage` — bundles `libmpv`):**
   ```sh
   chmod +x Kino_*.AppImage && ./Kino_*.AppImage
   ```
-  Override the library path with `KINO_LIBMPV_PATH=/path/to/libmpv.so.2` if you prefer a system `libmpv`.
+- **Tarball:** extract `kino-*-linux-x86_64.tar.gz` and run `kino`. Requires system `libmpv`; override with `KINO_LIBMPV_PATH=/path/to/libmpv.so.2`.
 
 ### Android (Android 7.0+ / API 24+)
 
 - Download `Kino_*_android-arm64.apk` from the [GitHub Releases](https://github.com/MuhammadFarhanz/kino/releases) page and install it on your Android device.
-- Includes touch-friendly cinema playback (Direct Play + automatic HLS streaming via `hls.js`), subtitles (server WebVTT + Stremio plugins), Skip Intro/Recap, and Android MediaSession lock-screen controls.
 
-## Building from Source
+## Build from Source
+
+Desktop requirements:
 
 - [Node.js](https://nodejs.org/) 18+
-- [Rust](https://www.rust-lang.org/) 1.77.2+ and [Tauri v2 system prerequisites](https://v2.tauri.app/start/prerequisites/)
+- [Rust](https://www.rust-lang.org/) 1.77.2+ and [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/)
 - **Linux:** `libmpv` (`libmpv2` on Debian/Ubuntu/openSUSE, `mpv-libs` on Fedora, `mpv` on Arch) and X11 / XWayland
-- **macOS:** `libmpv` (`brew install mpv`, or `mpv.app` / `IINA.app` in `/Applications`, or `KINO_LIBMPV_PATH=/path/to/libmpv.2.dylib`)
-- **Windows:** `libmpv-2.dll` (run `pwsh scripts/fetch-windows-libmpv.ps1 -Arch x86_64` to download it into `src-tauri/`, or set `KINO_LIBMPV_PATH=C:\path\to\libmpv-2.dll`)
+- **macOS:** `libmpv` via `brew install mpv`, `mpv.app`, `IINA.app`, or `KINO_LIBMPV_PATH=/path/to/libmpv.2.dylib`
+- **Windows:** `libmpv-2.dll` — run `pwsh scripts/fetch-windows-libmpv.ps1 -Arch x86_64` to download it into `src-tauri/`, or set `KINO_LIBMPV_PATH=C:\path\to\libmpv-2.dll`
 
 ```sh
 npm install
 npm run tauri dev
 ```
 
-Enter your Jellyfin server URL (e.g. `http://192.168.1.10:8096` or `https://media.example.com`) and sign in with your account.
+Sign in with your server URL (e.g. `http://192.168.1.10:8096`) or M3U playlist URL. For Plex, use an X-Plex-Token or your Plex.tv account.
 
-To build installers locally:
+Build desktop installers locally with:
 
 ```sh
 npm run tauri build
 ```
 
-Installers are written to `src-tauri/target/release/bundle/`.
+Output is written to `src-tauri/target/release/bundle/`.
 
 To build for Android (requires JDK 17+, Android SDK, Android NDK, and `rustup target add aarch64-linux-android`):
 
@@ -91,17 +90,31 @@ npm run android:init
 npm run android:build
 ```
 
-## Player Shortcuts
+## Desktop Shortcuts
 
 | Key | Action |
 | --- | --- |
-| `Space` | Play / Pause |
-| `←` / `→` | Seek ±10s |
-| `↑` / `↓` | Volume |
-| `F` / `P` | Fullscreen / Mini player |
-| `C` / `A` | Subtitles / Audio menu |
+| `/` or `Ctrl/⌘ + K` | Focus search |
+| `↑` `↓` `←` `→` | Navigate cards and menus |
+| `Enter` | Open or play selected item |
+| `Space` / `K` | Play / pause |
+| `←` / `→` or `J` / `L` | Seek ±10s |
+| `↑` / `↓` | Volume ±5% |
+| `0` – `9` | Jump to 0–90% of the timeline |
+| `F` | Toggle fullscreen |
+| `P` | Toggle mini player |
+| `M` | Mute |
+| `S` | Skip intro/recap or play Up Next |
 | `N` | Next episode |
-| `Esc` | Close menu or stop |
+| `C` / `A` | Subtitle / audio track menu |
+| `B` / `V` | Cycle subtitles / audio track |
+| `Z` / `X` (`Shift + Z` resets) | Subtitle delay −/+ 0.1s |
+| `[` / `]` (`Backspace` resets) | Playback speed |
+| `,` / `.` | Step one frame back / forward |
+| `H` | Switch to the native Lua HUD |
+| `I` | Show stream and engine telemetry |
+| `R` / `Shift + R` | Move subtitles down / up |
+| `Esc` | Close menu, leave info, or stop playback |
 
 ## Tests
 
