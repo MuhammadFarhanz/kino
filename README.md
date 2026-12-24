@@ -48,22 +48,3 @@ Open the downloaded file, then drag **Kino** into your Applications folder.
   sudo dnf install ./kino-*.x86_64.rpm
   ```
 - **Any Linux distro — AppImage:** download the `.AppImage` file, make it executable in its properties, then double-click it.
-
-### Android
-
-Download `Kino_*_android-arm64.apk` and open it on your Android device. If asked, allow installing apps from this source. Requires Android 7 or newer.
-
-## First time using Kino
-
-1. Open Kino.
-2. Choose your server type: Jellyfin, Emby, Plex, or M3U.
-3. Enter your server address and sign in with your account.
-   - For Plex, you can sign in with your Plex.tv account or paste a Plex token.
-   - For M3U, paste the playlist link.
-4. Pick a profile (if you have more than one) and start watching.
-
-## Need help?
-
-- Make sure your device is on the same network as your media server.
-- If Kino cannot connect, check that your server address is correct and that the server is running.
-- Still stuck? Open an issue on the [GitHub Issues page](https://github.com/MuhammadFarhanz/kino/issues).
