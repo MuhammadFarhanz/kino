@@ -226,6 +226,7 @@ function sameRoute(a, b) {
   if (!a || !b || a.name !== b.name) return false;
   if (a.name === 'library') return a.id === b.id;
   if (a.name === 'search') return (a.q ?? '') === (b.q ?? '');
+  if (a.name === 'settings') return (a.tab ?? '') === (b.tab ?? '');
   return true;
 }
 

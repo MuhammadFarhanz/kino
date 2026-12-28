@@ -145,7 +145,7 @@ describe('session persistence', () => {
       server: 'http://192.168.1.10:8096',
       token: 'tok-1',
       userId: 'u1',
-      userName: 'Farhan'
+      userName: 'Alex'
     };
     upsertProfile(base);
     const created = createLocalProfile(base, { name: 'Kids', color: 'amber' });
@@ -165,7 +165,7 @@ describe('session persistence', () => {
       server: 'http://192.168.1.10:8096',
       token: 'tok-1',
       userId: 'u1',
-      userName: 'Farhan'
+      userName: 'Alex'
     };
     upsertProfile(base);
     const { session: kids } = createLocalProfile(base, { name: 'Kids', color: 'amber', pin: '1234' });
@@ -192,7 +192,7 @@ describe('session persistence', () => {
       server: 'http://192.168.1.10:8096',
       token: 'tok-1',
       userId: 'u1',
-      userName: 'Farhan'
+      userName: 'Alex'
     };
     upsertProfile(base);
     const { session: alice } = createLocalProfile(base, { name: 'Alice', color: 'pink' });

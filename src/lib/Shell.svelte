@@ -23,9 +23,11 @@
   import Browse from './Browse.svelte';
   import Search from './Search.svelte';
   import MyList from './MyList.svelte';
+  import Discover from './Discover.svelte';
   import Person from './Person.svelte';
   import Settings from './Settings.svelte';
   import DetailModal from './DetailModal.svelte';
+  import { arr, isQbtConfigured, refreshTorrents } from './arr/store.svelte.js';
 
   let {
     session,
@@ -282,9 +284,9 @@
   async function takeScreenshot() {
     if (!isTauri || takingScreenshot) return;
     takingScreenshot = true;
-    const isFullHome = ui.route.name === 'home' && !ui.detail;
+    const isFullPage = (ui.route.name === 'home' || ui.route.name === 'discover') && !ui.detail;
     const scroller = document.getElementById('main-scroll');
-    const shellRoot = scroller?.closest('.h-screen');
+    const shellRoot = scroller?.parentElement?.parentElement ?? null;
     const prevScrollTop = scroller?.scrollTop ?? 0;
 
     const saved = [];
@@ -295,7 +297,7 @@
     };
 
     try {
-      if (isFullHome && scroller) {
+      if (isFullPage && scroller) {
         // Force lazy images eager so full-page snapshot captures all rows.
         for (const img of scroller.querySelectorAll('img')) {
           img.loading = 'eager';
@@ -308,13 +310,13 @@
         setStyle(scroller, 'height', h);
         setStyle(scroller, 'overflow', 'visible');
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-        await new Promise((r) => setTimeout(r, 200));
+        await new Promise((r) => setTimeout(r, 250));
       }
 
       const routeTag = ui.detail ? 'detail' : ui.route.name || 'page';
       const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      const filename = `kino-${routeTag}${isFullHome ? '-full' : ''}-${ts}.png`;
-      const path = await invoke('capture_screenshot', { filename, fullPage: isFullHome });
+      const filename = `kino-${routeTag}${isFullPage ? '-full' : ''}-${ts}.png`;
+      const path = await invoke('capture_screenshot', { filename, fullPage: isFullPage });
       notify(`Saved screenshot: ${path.split('/').slice(-2).join('/')}`, 'success');
     } catch (err) {
       notify(`Screenshot failed: ${err?.message ?? err}`, 'error');
@@ -457,6 +459,19 @@
     };
   });
 
+  // Gentle background qBittorrent monitor: keeps active download count fresh and
+  // auto-triggers Jellyfin/Emby/Plex library scans when downloads complete.
+  $effect(() => {
+    const activeSession = session;
+    const configured = Boolean(arr.config.url?.trim());
+    if (!configured || !isQbtConfigured()) return;
+    refreshTorrents({ silent: true, session: activeSession });
+    const timer = setInterval(() => {
+      refreshTorrents({ silent: true, session: activeSession });
+    }, 15_000);
+    return () => clearInterval(timer);
+  });
+
   // Each route starts at the top of its scroll area.
   $effect(() => {
     const key = ui.route.name === 'library' ? `library:${ui.route.id}` : ui.route.name;
@@ -498,7 +513,7 @@
       mobileOnly={isSidebarLayout}
     />
 
-    {#if isSidebarLayout && ui.route.name !== 'search'}
+    {#if isSidebarLayout && ui.route.name === 'home'}
       <div class="absolute top-3.5 right-5 z-30 hidden items-center md:flex">
         {#if quickSearchOpen}
           <div class="relative flex w-60 items-center lg:w-72">
@@ -572,6 +587,8 @@
         <Search {session} />
       {:else if ui.route.name === 'mylist'}
         <MyList {session} />
+      {:else if ui.route.name === 'discover'}
+        <Discover {session} />
       {:else if ui.route.name === 'person'}
         {#key ui.route.id}
           <Person {session} route={ui.route} />

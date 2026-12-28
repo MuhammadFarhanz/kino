@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest an improvement or new feature for Kino
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe what you're trying to do and why it's difficult right now.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How would you like this to work in Kino?
+    validations:
+      required: true

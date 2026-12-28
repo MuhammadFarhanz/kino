@@ -12,7 +12,7 @@
 
   const variants = {
     default: 'bg-primary text-primary-foreground hover:bg-primary/90',
-    destructive: 'bg-destructive text-white shadow-xs hover:bg-destructive/90',
+    destructive: 'bg-destructive text-destructive-foreground shadow-xs hover:bg-destructive/90',
     outline: 'border border-input bg-transparent hover:bg-accent hover:text-accent-foreground',
     secondary: 'bg-secondary text-secondary-foreground hover:bg-accent',
     ghost: 'hover:bg-accent hover:text-accent-foreground',

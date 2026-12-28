@@ -285,7 +285,7 @@
               <Badge variant="secondary">{kindLabel}</Badge>
               {#if item.UserData?.IsFavorite}
                 <Badge variant="outline" class="bg-background/70">
-                  <Icon name="bookmark-check" class="size-3" /> In My List
+                  <Icon name="check" class="size-3" /> In My List
                 </Badge>
               {/if}
             </div>
@@ -346,7 +346,7 @@
               </Button>
 
               <Button variant="secondary" onclick={() => toggleFavorite(session, rawItem)}>
-                <Icon name={item.UserData?.IsFavorite ? 'bookmark-check' : 'bookmark'} class="size-4" />
+                <Icon name={item.UserData?.IsFavorite ? 'check' : 'plus'} class="size-4" />
                 {item.UserData?.IsFavorite ? 'In My List' : 'Add to My List'}
               </Button>
 
@@ -357,7 +357,7 @@
                 title={item.UserData?.Played ? 'Mark as unwatched' : 'Mark as watched'}
                 aria-label={item.UserData?.Played ? 'Mark as unwatched' : 'Mark as watched'}
               >
-                <Icon name={item.UserData?.Played ? 'rotate-ccw' : 'check'} class="size-4" />
+                <Icon name={item.UserData?.Played ? 'eye-off' : 'eye'} class="size-4" />
               </Button>
 
               {#if isSeries && shownEpisodes.length > 1}

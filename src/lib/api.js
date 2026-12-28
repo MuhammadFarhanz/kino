@@ -464,3 +464,20 @@ export function reportPlaybackStopped(session, info) {
   if (kind === 'm3u') return m3u.reportPlaybackStopped(session, info);
   return jellyfin.reportPlaybackStopped(CLIENT, session, info);
 }
+
+
+export function triggerLibraryRefresh(session) {
+  if (!session) return Promise.resolve();
+  const kind = kindOf(session);
+  if (kind === 'm3u') return Promise.resolve();
+  if (kind === 'plex') return plex.refreshLibrary(CLIENT, session);
+  return jellyfin.refreshLibrary(CLIENT, session);
+}
+
+export function getLibraryPaths(session) {
+  if (!session) return Promise.resolve({ moviePath: '', tvPath: '' });
+  const kind = kindOf(session);
+  if (kind === 'm3u') return Promise.resolve({ moviePath: '', tvPath: '' });
+  if (kind === 'plex') return plex.getLibraryPaths(CLIENT, session);
+  return jellyfin.getLibraryPaths(CLIENT, session);
+}

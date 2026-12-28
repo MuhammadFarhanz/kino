@@ -17,6 +17,7 @@
   import Select from './ui/Select.svelte';
   import Tabs from './ui/Tabs.svelte';
   import MediaCard from './MediaCard.svelte';
+  import QuickSearch from './QuickSearch.svelte';
 
   let { session, view } = $props();
 
@@ -224,7 +225,7 @@
   const rendered = $derived(items.map(withUserData));
 </script>
 
-<div class="mx-auto max-w-[1440px] px-5 py-5 pb-16 md:px-8 md:py-6">
+<div class="w-full px-4 py-5 pb-10 sm:px-6 md:px-7">
   <!-- Header -->
   <div class="mb-5 flex items-center justify-between gap-3">
     <div class="min-w-0">
@@ -233,7 +234,8 @@
         {total ? `${total} title${total === 1 ? '' : 's'}` : !hasLoaded ? 'Loading…' : 'Nothing here yet'}
       </p>
     </div>
-    <div class="flex shrink-0 items-center gap-1">
+    <div class="flex shrink-0 items-center gap-1.5">
+      <QuickSearch />
       <Button
         variant="ghost"
         size="icon-sm"
@@ -331,8 +333,8 @@
 
   {#if !hasLoaded && loading && items.length === 0}
     {#if showSkeleton}
-      <div class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-6">
-        {#each Array(12) as _, i (i)}
+      <div class="grid grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10">
+        {#each Array(16) as _, i (i)}
           <div>
             <div class="skeleton aspect-[2/3] w-full rounded-md"></div>
             <div class="skeleton mt-2 h-3.5 w-3/4 rounded-sm"></div>
@@ -372,7 +374,7 @@
   {:else if layout === 'grid'}
     <div
       class={cn(
-        'grid grid-cols-2 gap-x-4 gap-y-5 transition-opacity duration-150 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-6',
+        'grid grid-cols-3 gap-x-3 gap-y-4 transition-opacity duration-150 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10',
         loading && 'opacity-60'
       )}
     >
@@ -416,7 +418,7 @@
             <div class="flex items-center gap-2">
               <h3 class="truncate text-sm font-medium">{item.Name}</h3>
               {#if item.UserData?.Played}
-                <Icon name="check" class="size-3.5 shrink-0 text-emerald-400" strokeWidth={2.4} />
+                <Icon name="check" class="size-3.5 shrink-0 text-success" strokeWidth={2.4} />
               {/if}
             </div>
             <p class="mt-0.5 truncate text-xs text-muted-foreground">{itemMeta(item)}</p>
@@ -443,7 +445,7 @@
               title={item.UserData?.IsFavorite ? 'Remove from My List' : 'Add to My List'}
               aria-label="Toggle My List"
             >
-              <Icon name={item.UserData?.IsFavorite ? 'bookmark-check' : 'bookmark'} class="size-4" />
+              <Icon name={item.UserData?.IsFavorite ? 'check' : 'plus'} class="size-4" />
             </Button>
             <Button
               variant="ghost"
@@ -455,7 +457,7 @@
               title={item.UserData?.Played ? 'Mark as unwatched' : 'Mark as watched'}
               aria-label="Toggle watched"
             >
-              <Icon name={item.UserData?.Played ? 'rotate-ccw' : 'check'} class="size-4" />
+              <Icon name={item.UserData?.Played ? 'eye-off' : 'eye'} class="size-4" />
             </Button>
             <Button
               size="icon-sm"

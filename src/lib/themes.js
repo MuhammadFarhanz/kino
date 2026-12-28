@@ -5,16 +5,16 @@ export const THEMES = [
   {
     id: 'mono',
     name: 'Mono',
-    accent: '#f0f0ec',
+    accent: '#ffffff',
     palette: {
-      accent: 'f0f0ec',
+      accent: 'ffffff',
       accentHi: 'ffffff',
-      panel: '0b0c0c',
-      elevated: '151616',
-      border: '2a2b2b',
-      text: 'f4f4f2',
-      dim: 'bcbcb8',
-      muted: '909292'
+      panel: '000000',
+      elevated: '0a0a0a',
+      border: '1e1e1e',
+      text: 'f7f7f7',
+      dim: 'a8a8a8',
+      muted: '767676'
     }
   },
   {
@@ -33,63 +33,63 @@ export const THEMES = [
     }
   },
   {
-    id: 'amber',
-    name: 'Amber',
-    accent: '#ffb340',
+    id: 'gold',
+    name: 'Gold',
+    accent: '#f5c85b',
     palette: {
-      accent: 'ffb340',
-      accentHi: 'ffd28a',
-      panel: '0d0a07',
-      elevated: '19130c',
-      border: '33261a',
-      text: 'f7f2ea',
-      dim: 'cbbba5',
-      muted: '94856f'
+      accent: 'f5c85b',
+      accentHi: 'fae094',
+      panel: '0c0a07',
+      elevated: '16130e',
+      border: '2e281e',
+      text: 'f6f3ec',
+      dim: 'c6bda9',
+      muted: '918875'
     }
   },
   {
-    id: 'cyan',
-    name: 'Cyan',
-    accent: '#5cd6ff',
+    id: 'coral',
+    name: 'Coral',
+    accent: '#ff8566',
     palette: {
-      accent: '5cd6ff',
-      accentHi: 'a8e8ff',
-      panel: '060b0f',
-      elevated: '0d161d',
-      border: '1d303d',
-      text: 'edf5fa',
-      dim: 'a8c2d1',
-      muted: '7690a0'
+      accent: 'ff8566',
+      accentHi: 'ffb39e',
+      panel: '0e0908',
+      elevated: '181110',
+      border: '322320',
+      text: 'f7f1ef',
+      dim: 'cbb8b3',
+      muted: '96827d'
     }
   },
   {
-    id: 'rose',
-    name: 'Rose',
-    accent: '#ff6b9c',
+    id: 'mint',
+    name: 'Mint',
+    accent: '#6ef2b8',
     palette: {
-      accent: 'ff6b9c',
-      accentHi: 'ffb3ce',
-      panel: '0e070a',
-      elevated: '1a0f14',
-      border: '361d29',
-      text: 'f9eef2',
-      dim: 'd3b4c2',
-      muted: '9c7f8c'
+      accent: '6ef2b8',
+      accentHi: 'a6f8d4',
+      panel: '070e0b',
+      elevated: '0f1a15',
+      border: '20352c',
+      text: 'eff6f3',
+      dim: 'b0c9be',
+      muted: '7e988d'
     }
   },
   {
-    id: 'violet',
-    name: 'Violet',
-    accent: '#a78bfa',
+    id: 'arctic',
+    name: 'Arctic',
+    accent: '#8be0ff',
     palette: {
-      accent: 'a78bfa',
-      accentHi: 'd4c4ff',
-      panel: '0a0812',
-      elevated: '14101f',
-      border: '2a2340',
-      text: 'f2effa',
-      dim: 'bdb4d6',
-      muted: '8d84a6'
+      accent: '8be0ff',
+      accentHi: 'bfeeff',
+      panel: '070b0e',
+      elevated: '0f161c',
+      border: '202f3b',
+      text: 'eff5f8',
+      dim: 'aec4d1',
+      muted: '7d93a1'
     }
   }
 ];

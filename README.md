@@ -13,6 +13,7 @@ It works with **Jellyfin**, **Emby**, **Plex**, and **M3U playlists**.
 - Add your own subtitles
 - Skip intros and recaps automatically
 - Save separate profiles for everyone in the house
+- Discover movies, TV shows, and anime, track a Wanted list, and optionally connect your own self-hosted qBittorrent and Torznab / Prowlarr / RSS indexers
 - Make Kino look the way you like with themes and different layouts
 
 ## Download and install
@@ -48,3 +49,26 @@ Open the downloaded file, then drag **Kino** into your Applications folder.
   sudo dnf install ./kino-*.x86_64.rpm
   ```
 - **Any Linux distro — AppImage:** download the `.AppImage` file, make it executable in its properties, then double-click it.
+
+## Build from source
+
+Requires **Node.js 20+**, **Rust**, **libmpv**, and the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+```sh
+npm install
+npm run tauri dev
+```
+
+Run tests:
+
+```sh
+npm run test:all
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for full development details.
+
+## License & Disclaimer
+
+Kino is released under the [MIT License](LICENSE).
+
+Kino is a media client and does not host, provide, or bundle any media, streams, or third-party indexers. Users are solely responsible for the content and services they connect to and for complying with applicable laws.

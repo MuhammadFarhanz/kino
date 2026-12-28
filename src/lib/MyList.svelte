@@ -8,6 +8,7 @@
   import Icon from './Icon.svelte';
   import Button from './ui/Button.svelte';
   import MediaCard from './MediaCard.svelte';
+  import QuickSearch from './QuickSearch.svelte';
 
   let { session } = $props();
 
@@ -101,7 +102,7 @@
   );
 </script>
 
-<div class="mx-auto max-w-[1440px] px-5 py-5 pb-16 md:px-8 md:py-6">
+<div class="w-full px-4 py-5 pb-10 sm:px-6 md:px-7">
   <div class="mb-5 flex items-center justify-between gap-3">
     <div>
       <h2 class="font-display text-3xl">My List</h2>
@@ -109,20 +110,23 @@
         Movies and shows you saved for later{rendered.length > 0 ? ` · ${rendered.length} saved` : ''}
       </p>
     </div>
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      onclick={triggerRefresh}
-      title="Refresh My List"
-      aria-label="Refresh My List"
-    >
-      <Icon name="refresh" class={cn('size-4', refreshing && 'animate-spin text-primary')} />
-    </Button>
+    <div class="flex shrink-0 items-center gap-1.5">
+      <QuickSearch />
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        onclick={triggerRefresh}
+        title="Refresh My List"
+        aria-label="Refresh My List"
+      >
+        <Icon name="refresh" class={cn('size-4', refreshing && 'animate-spin text-primary')} />
+      </Button>
+    </div>
   </div>
 
   {#if !hasLoaded && loading && items.length === 0}
     {#if showSkeleton}
-      <div class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-6">
+      <div class="grid grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10">
         {#each Array(8) as _, i (i)}
           <div>
             <div class="skeleton aspect-[2/3] w-full rounded-md"></div>
@@ -141,11 +145,11 @@
     <div class="grid place-items-center py-24 text-center">
       <div class="max-w-sm">
         <div class="mx-auto grid size-12 place-items-center rounded-lg border bg-card text-muted-foreground">
-          <Icon name="bookmark" class="size-5" />
+          <Icon name="watchlist" class="size-5" />
         </div>
         <p class="mt-4 text-sm font-medium">Your list is empty</p>
         <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
-          Use the bookmark button on any movie or show to keep it here for later.
+          Use the + button on any movie or show to keep it here for later.
         </p>
         <Button size="sm" class="mt-5" onclick={() => navigate({ name: 'home' }, { reset: true })}>
           Browse titles

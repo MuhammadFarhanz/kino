@@ -372,12 +372,15 @@
                   More info
                 </Button>
                 <button
-                  class="grid size-10 place-items-center rounded-md border border-white/15 bg-black/55 text-foreground transition-colors outline-none hover:bg-white/15 focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                  class={cn(
+                    'grid size-10 place-items-center rounded-md border border-white/15 bg-black/55 transition-colors outline-none hover:bg-white/15 focus-visible:ring-[3px] focus-visible:ring-ring/50',
+                    hero.UserData?.IsFavorite ? 'text-primary' : 'text-foreground'
+                  )}
                   onclick={() => toggleFavorite(session, heroRaw)}
                   title={hero.UserData?.IsFavorite ? 'Remove from My List' : 'Add to My List'}
                   aria-label={hero.UserData?.IsFavorite ? 'Remove from My List' : 'Add to My List'}
                 >
-                  <Icon name={hero.UserData?.IsFavorite ? 'bookmark-check' : 'bookmark'} class="size-4" />
+                  <Icon name={hero.UserData?.IsFavorite ? 'check' : 'plus'} class="size-4" />
                 </button>
                 <button
                   class="grid size-10 place-items-center rounded-md border border-white/15 bg-black/55 text-foreground transition-colors outline-none hover:bg-white/15 focus-visible:ring-[3px] focus-visible:ring-ring/50"

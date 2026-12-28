@@ -699,3 +699,21 @@ export function reportPlaybackProgress(client, session, info) {
 export function reportPlaybackStopped(client, session, info) {
   return reportTimeline(client, session, 'stopped', info);
 }
+
+export function refreshLibrary(client, session) {
+  return plexRequest(client, session, '/library/sections/all/refresh', { method: 'GET' });
+}
+
+export async function getLibraryPaths(client, session) {
+  const data = await plexRequest(client, session, '/library/sections');
+  const dirs = data?.MediaContainer?.Directory ?? [];
+  let moviePath = '';
+  let tvPath = '';
+  for (const d of Array.isArray(dirs) ? dirs : []) {
+    const loc = Array.isArray(d?.Location) ? String(d.Location[0]?.path ?? '').trim() : '';
+    if (!loc) continue;
+    if (!moviePath && d.type === 'movie') moviePath = loc;
+    if (!tvPath && d.type === 'show') tvPath = loc;
+  }
+  return { moviePath, tvPath };
+}

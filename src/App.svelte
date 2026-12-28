@@ -193,7 +193,7 @@
     >
       <span class="mt-0.5 shrink-0">
         {#if toast.tone === 'success'}
-          <Icon name="circle-check" class="size-4 text-emerald-400" />
+          <Icon name="circle-check" class="size-4 text-success" />
         {:else if toast.tone === 'error'}
           <Icon name="circle-x" class="size-4 text-destructive" />
         {:else}

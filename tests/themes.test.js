@@ -17,13 +17,14 @@ describe('themes', () => {
   });
 
   it('finds themes by ID and falls back to the first theme', () => {
-    assert.equal(themeById('amber').id, 'amber');
+    assert.equal(themeById('gold').id, 'gold');
     assert.equal(themeById('nonexistent').id, THEMES[0].id);
   });
 
-  it('defaults to the Mono theme', () => {
+  it('defaults to the Mono (OLED) theme', () => {
     assert.equal(DEFAULT_THEME, 'mono');
     assert.equal(themeById('mono').name, 'Mono');
+    assert.equal(themeById('mono').palette.panel, '000000');
   });
 
   it('serializes palette to 8 comma-separated hex strings', () => {

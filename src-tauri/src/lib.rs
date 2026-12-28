@@ -5,6 +5,7 @@
     target_os = "android"
 ))]
 mod db;
+mod http_proxy;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod dynlib;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -34,6 +35,15 @@ use tauri::{AppHandle, Emitter, Manager};
 #[tauri::command]
 fn get_platform() -> &'static str {
     std::env::consts::OS
+}
+
+/// Perform an HTTP request from Rust with a shared cookie store (bypasses webview CORS
+/// and preserves qBittorrent SID session cookies across calls).
+#[tauri::command]
+async fn http_request(
+    args: http_proxy::HttpRequestArgs,
+) -> Result<http_proxy::HttpResponseData, String> {
+    http_proxy::execute(args).await
 }
 
 /// Play one item in the app window.
@@ -567,6 +577,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_platform,
+            http_request,
             play,
             stop_playback,
             player_command,

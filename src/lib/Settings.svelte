@@ -18,6 +18,7 @@
   import Input from './ui/Input.svelte';
   import Switch from './ui/Switch.svelte';
   import Select from './ui/Select.svelte';
+  import ArrSettingsSection from './ArrSettingsSection.svelte';
   import { THEMES } from './themes.js';
   import { fetchSubtitleManifest } from './subtitles.js';
   import {
@@ -359,22 +360,108 @@
     ['I', 'Stream and engine telemetry']
   ];
 
-  const row = 'flex items-center justify-between gap-6 px-4 py-3.5';
+  const SETTINGS_TABS = [
+    { id: 'playback', label: 'Playback', icon: 'monitor-play', desc: 'Player HUD, autoplay and intro skipping' },
+    { id: 'subtitles', label: 'Subtitles', icon: 'captions', desc: 'Text style, languages and subtitle addons' },
+    { id: 'appearance', label: 'Appearance', icon: 'palette', desc: 'Theme, navigation layout and home rows' },
+    { id: 'downloads', label: 'Downloads', icon: 'download', desc: 'qBittorrent, indexers and quality rules' },
+    { id: 'account', label: 'Account', icon: 'user', desc: 'Connected server and saved profiles' },
+    { id: 'system', label: 'System', icon: 'database', desc: 'Cache, recent searches and shortcuts' }
+  ];
+
+  let activeTab = $state(
+    SETTINGS_TABS.some((t) => t.id === ui.route?.tab) ? ui.route.tab : 'playback'
+  );
+
+  $effect(() => {
+    const routeTab = ui.route?.tab;
+    if (routeTab && SETTINGS_TABS.some((t) => t.id === routeTab)) {
+      activeTab = routeTab;
+    }
+  });
+
+  const activeTabMeta = $derived(
+    SETTINGS_TABS.find((t) => t.id === activeTab) ?? SETTINGS_TABS[0]
+  );
+
+  const row = 'flex items-center justify-between gap-4 px-4 py-3';
   const label = 'text-sm font-medium';
   const hint = 'mt-0.5 text-xs leading-relaxed text-muted-foreground';
   const kbd =
     'shrink-0 rounded-sm border bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground';
 </script>
 
-<div class="mx-auto max-w-2xl px-5 py-6 pb-16 md:px-8">
-  <div class="mb-6">
-    <h2 class="font-display text-3xl">Settings</h2>
-    <p class="mt-0.5 text-xs text-muted-foreground">Playback, cache and account</p>
+<div class="w-full px-4 py-5 pb-10 sm:px-6 md:px-7">
+  <div class="mb-4 flex items-end justify-between gap-4">
+    <div>
+      <h2 class="font-display text-3xl leading-none">Settings</h2>
+      <p class="mt-1 text-xs text-muted-foreground">{activeTabMeta.desc}</p>
+    </div>
   </div>
 
-  <div class="space-y-7">
-    <!-- Playback -->
-    <section>
+  <!-- Mobile horizontal category pills -->
+  <div
+    class="no-scrollbar -mx-4 mb-5 flex gap-1.5 overflow-x-auto px-4 pb-1 md:hidden"
+    role="tablist"
+    aria-label="Settings categories"
+  >
+    {#each SETTINGS_TABS as tab (tab.id)}
+      {@const active = activeTab === tab.id}
+      <button
+        type="button"
+        role="tab"
+        aria-selected={active}
+        onclick={() => (activeTab = tab.id)}
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors {active
+          ? 'border-primary bg-primary text-primary-foreground'
+          : 'border-border bg-card text-muted-foreground hover:text-foreground'}"
+      >
+        <Icon name={tab.icon} class="size-3.5" />
+        {tab.label}
+      </button>
+    {/each}
+  </div>
+
+  <div class="flex flex-col gap-5 md:flex-row md:items-start">
+    <!-- Desktop sticky left category sidebar -->
+    <div
+      class="sticky top-5 hidden w-44 shrink-0 flex-col gap-1 md:flex"
+      role="tablist"
+      aria-orientation="vertical"
+      aria-label="Settings categories"
+    >
+      {#each SETTINGS_TABS as tab (tab.id)}
+        {@const active = activeTab === tab.id}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={active}
+          onclick={() => (activeTab = tab.id)}
+          class="relative flex h-9 w-full items-center gap-2.5 rounded-md px-3 text-left text-[13px] transition-colors outline-none focus-visible:ring-[2px] focus-visible:ring-ring {active
+            ? 'bg-accent font-semibold text-foreground'
+            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'}"
+        >
+          {#if active}
+            <span class="absolute top-1/2 left-0 h-4 w-0.5 -translate-y-1/2 rounded-r bg-primary"></span>
+          {/if}
+          <Icon
+            name={tab.icon}
+            class="size-4 shrink-0 {active ? 'text-primary' : 'text-muted-foreground'}"
+          />
+          <span class="truncate">{tab.label}</span>
+        </button>
+      {/each}
+
+      <p class="mt-6 px-3 text-[10px] leading-relaxed text-muted-foreground/60">
+        Kino · libmpv · Direct play
+      </p>
+    </div>
+
+    <!-- Right content pane (only active category rendered) -->
+    <div class="min-w-0 flex-1 space-y-5">
+      {#if activeTab === 'playback'}
+        <!-- Playback -->
+        <section>
       <h3 class="label-silk mb-2.5 text-muted-foreground">Playback</h3>
       <div class="divide-y rounded-lg border bg-card">
         {#if !isMobile}
@@ -559,6 +646,7 @@
       </div>
     </section>
 
+      {:else if activeTab === 'subtitles'}
     <!-- Subtitles -->
     <section>
       <h3 class="label-silk mb-2.5 text-muted-foreground">Subtitles</h3>
@@ -711,6 +799,7 @@
       </div>
     </section>
 
+      {:else if activeTab === 'appearance'}
     <!-- Appearance -->
     <section>
       <h3 class="label-silk mb-2.5 text-muted-foreground">Appearance</h3>
@@ -819,8 +908,8 @@
                   : 'border-border bg-secondary text-muted-foreground hover:text-foreground'}"
               >
                 <span
-                  class="size-4 shrink-0 rounded-sm border border-black/40"
-                  style="background: {theme.accent}"
+                  class="size-4 shrink-0 rounded-sm border border-white/20"
+                  style="background: linear-gradient(135deg, #{theme.palette.panel} 48%, {theme.accent} 48%)"
                 ></span>
                 <span class="min-w-0 flex-1 truncate">{theme.name}</span>
                 {#if active}
@@ -833,6 +922,10 @@
       </div>
     </section>
 
+      {:else if activeTab === 'downloads'}
+    <ArrSettingsSection />
+
+      {:else if activeTab === 'account'}
     <!-- Account -->
     <section>
       <h3 class="label-silk mb-2.5 text-muted-foreground">Account</h3>
@@ -940,6 +1033,7 @@
       </div>
     </section>
 
+      {:else if activeTab === 'system'}
     <!-- Cache -->
     <section>
       <h3 class="label-silk mb-2.5 text-muted-foreground">Data</h3>
@@ -980,9 +1074,7 @@
         </div>
       </div>
     </section>
-
-    <p class="px-1 text-center text-[11px] text-muted-foreground/70">
-      Kino · libmpv player · Direct play with hardware decoding · ASS subtitles
-    </p>
+      {/if}
+    </div>
   </div>
 </div>

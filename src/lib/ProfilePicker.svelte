@@ -497,7 +497,7 @@
             </span>
             <Input
               bind:value={newName}
-              placeholder={useServerAccount ? 'Username on this server' : 'e.g. Kids, Guest, Farhan'}
+              placeholder={useServerAccount ? 'Username on this server' : 'e.g. Kids, Guest, Alex'}
               autocomplete="off"
               autofocus
             />

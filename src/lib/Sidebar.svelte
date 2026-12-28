@@ -13,6 +13,7 @@
   import { hostOf } from './format.js';
   import { profileIdOf, serverTypeLabel } from './session.js';
   import { cn } from './utils.js';
+  import { arr } from './arr/store.svelte.js';
   import Icon from './Icon.svelte';
   import Button from './ui/Button.svelte';
 
@@ -36,9 +37,12 @@
 
   const mainNav = [
     { key: 'home', label: 'Home', icon: 'house', route: { name: 'home' } },
+    { key: 'discover', label: 'Discover', icon: 'compass', route: { name: 'discover' } },
     { key: 'search', label: 'Search', icon: 'search', route: { name: 'search', q: '' }, kbd: '/' },
-    { key: 'mylist', label: 'My List', icon: 'bookmark', route: { name: 'mylist' } }
+    { key: 'mylist', label: 'My List', icon: 'watchlist', route: { name: 'mylist' } }
   ];
+
+  const activeDownloads = $derived(arr.torrents.filter((t) => t.isDownloading).length);
 
   function iconFor(type) {
     if (type === 'movies') return 'film';
@@ -189,7 +193,13 @@
           <span class={cn('min-w-0 flex-1 truncate text-left', collapsed && 'md:hidden')}>
             {item.label}
           </span>
-          {#if item.kbd && !collapsed}
+          {#if item.key === 'discover' && activeDownloads > 0 && !collapsed}
+            <span
+              class="rounded-full bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] leading-none text-primary tabular-nums"
+            >
+              {activeDownloads}
+            </span>
+          {:else if item.kbd && !collapsed}
             <kbd
               class="rounded-sm border border-sidebar-border bg-background/60 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground"
             >
@@ -313,7 +323,7 @@
               >
                 <span
                   class="size-3 shrink-0 rounded-full border border-white/20"
-                  style="background-color: {theme.accent}"
+                  style="background: linear-gradient(135deg, #{theme.palette.panel} 48%, {theme.accent} 48%)"
                 ></span>
                 <span class="min-w-0 flex-1 truncate">{theme.name}</span>
                 {#if active}

@@ -10,3 +10,6 @@ flatpak-repo
 packaging/flatpak/kino
 *.flatpak
 src-tauri/libmpv-2.dll
+.env
+.env.*
+my-indexers.json

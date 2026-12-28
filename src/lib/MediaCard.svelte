@@ -124,8 +124,8 @@
     }
   }
 
-  const circleBtn =
-    'grid size-8 place-items-center rounded-md transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50';
+  const pillBtn =
+    'grid size-7 place-items-center rounded-full text-white/85 transition-colors outline-none hover:bg-white/15 hover:text-white focus-visible:ring-2 focus-visible:ring-ring';
 </script>
 
 {#if variant === 'poster'}
@@ -164,36 +164,37 @@
 
         {#if hovered}
           <div
-            class="animate-fade-in absolute inset-0 bg-gradient-to-t from-black/80 via-black/5 to-black/20"
+            class="animate-fade-in absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-black/25"
           ></div>
 
+          <button
+            class="animate-fade-in absolute top-1/2 left-1/2 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-primary text-primary-foreground shadow-lg shadow-black/60 transition-transform duration-150 outline-none hover:scale-105 active:scale-95 focus-visible:ring-2 focus-visible:ring-ring"
+            onclick={play}
+            title={isContainer ? 'Open' : 'Play'}
+            aria-label={isContainer ? 'Open' : 'Play'}
+          >
+            <Icon name={isContainer ? 'chevron-right' : 'play'} class="size-4" />
+          </button>
+
           <div
-            class="animate-fade-in absolute inset-x-0 bottom-0 flex items-center justify-center gap-1.5 p-2.5"
+            class="animate-fade-in absolute bottom-2.5 left-1/2 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-white/15 bg-black/75 p-1 shadow-md shadow-black/50 backdrop-blur-md"
           >
             <button
-              class="{circleBtn} size-9 bg-primary text-primary-foreground hover:bg-primary/90"
-              onclick={play}
-              title={isContainer ? 'Open' : 'Play'}
-              aria-label={isContainer ? 'Open' : 'Play'}
-            >
-              <Icon name={isContainer ? 'chevron-right' : 'play'} class="size-4" />
-            </button>
-            <button
-              class="{circleBtn} bg-secondary/95 text-secondary-foreground hover:bg-secondary"
+              class={cn(pillBtn, favorite && 'text-primary hover:text-primary')}
               onclick={fav}
               title={favorite ? 'Remove from My List' : 'Add to My List'}
               aria-label={favorite ? 'Remove from My List' : 'Add to My List'}
             >
-              <Icon name={favorite ? 'bookmark-check' : 'bookmark'} class="size-4" />
+              <Icon name={favorite ? 'check' : 'plus'} class="size-3.5" />
             </button>
             {#if rawItem.Type !== 'Episode'}
               <button
-                class="{circleBtn} bg-secondary/95 text-secondary-foreground hover:bg-secondary"
+                class={cn(pillBtn, played && 'text-primary hover:text-primary')}
                 onclick={watched}
                 title={played ? 'Mark as unwatched' : 'Mark as watched'}
                 aria-label={played ? 'Mark as unwatched' : 'Mark as watched'}
               >
-                <Icon name={played ? 'rotate-ccw' : 'check'} class="size-4" />
+                <Icon name={played ? 'eye-off' : 'eye'} class="size-3.5" />
               </button>
             {/if}
           </div>
@@ -201,10 +202,10 @@
 
         {#if favorite}
           <span
-            class="absolute top-1.5 left-1.5 grid size-6 place-items-center rounded-sm border bg-background/90"
+            class="absolute top-1.5 left-1.5 grid size-6 place-items-center rounded-sm border border-white/15 bg-black/80 text-primary backdrop-blur-sm"
             title="In My List"
           >
-            <Icon name="bookmark" class="size-3.5" />
+            <Icon name="watchlist" class="size-3.5" />
           </span>
         {/if}
 
@@ -276,36 +277,38 @@
 
         {#if hovered}
           <span
-            class="paper-disc animate-fade-in pointer-events-none absolute top-1/2 left-1/2 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full"
+            class="animate-fade-in pointer-events-none absolute top-1/2 left-1/2 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-primary text-primary-foreground shadow-lg shadow-black/60"
           >
-            <Icon name="play" class="size-[18px]" />
+            <Icon name="play" class="size-4" />
           </span>
 
-          <div class="animate-fade-in absolute top-2 right-2 flex items-center gap-1.5">
+          <div
+            class="animate-fade-in absolute top-2 right-2 flex items-center gap-0.5 rounded-full border border-white/15 bg-black/75 p-1 shadow-md shadow-black/50 backdrop-blur-md"
+          >
             <button
-              class="{circleBtn} bg-background/90 text-foreground hover:bg-background"
+              class={cn(pillBtn, favorite && 'text-primary hover:text-primary')}
               onclick={fav}
               title={favorite ? 'Remove from My List' : 'Add to My List'}
               aria-label={favorite ? 'Remove from My List' : 'Add to My List'}
             >
-              <Icon name={favorite ? 'bookmark-check' : 'bookmark'} class="size-4" />
+              <Icon name={favorite ? 'check' : 'plus'} class="size-3.5" />
             </button>
             <button
-              class="{circleBtn} bg-background/90 text-foreground hover:bg-background"
+              class={pillBtn}
               onclick={info}
               title="More info"
               aria-label="More info"
             >
-              <Icon name="info" class="size-4" />
+              <Icon name="info" class="size-3.5" />
             </button>
             {#if onremove}
               <button
-                class="{circleBtn} bg-background/90 text-foreground hover:bg-destructive hover:text-destructive-foreground"
+                class="grid size-7 place-items-center rounded-full text-white/85 transition-colors outline-none hover:bg-destructive hover:text-destructive-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 onclick={remove}
                 title={removeLabel}
                 aria-label={removeLabel}
               >
-                <Icon name="x" class="size-4" />
+                <Icon name="x" class="size-3.5" />
               </button>
             {/if}
           </div>

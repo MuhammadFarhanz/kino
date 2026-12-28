@@ -930,3 +930,22 @@ export async function runIntroSkipperScan(client, session) {
   });
   return { id: task.Id, name: task.Name || 'Analyze Episodes' };
 }
+
+export function refreshLibrary(client, session) {
+  return request(client, session, '/Library/Refresh', { method: 'POST' });
+}
+
+export async function getLibraryPaths(client, session) {
+  const folders = await request(client, session, '/Library/VirtualFolders');
+  if (!Array.isArray(folders)) return { moviePath: '', tvPath: '' };
+  let moviePath = '';
+  let tvPath = '';
+  for (const f of folders) {
+    const loc = Array.isArray(f?.Locations) ? String(f.Locations[0] ?? '').trim() : '';
+    if (!loc) continue;
+    const kind = String(f?.CollectionType ?? '').toLowerCase();
+    if (!moviePath && kind === 'movies') moviePath = loc;
+    if (!tvPath && kind === 'tvshows') tvPath = loc;
+  }
+  return { moviePath, tvPath };
+}

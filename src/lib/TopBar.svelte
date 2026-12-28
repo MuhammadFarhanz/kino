@@ -5,6 +5,7 @@
   import { hostOf } from './format.js';
   import { profileIdOf, serverTypeLabel } from './session.js';
   import { cn } from './utils.js';
+  import { arr } from './arr/store.svelte.js';
   import Icon from './Icon.svelte';
   import Button from './ui/Button.svelte';
   import Input from './ui/Input.svelte';
@@ -63,6 +64,8 @@
     );
   }
 
+  const activeDownloads = $derived(arr.torrents.filter((t) => t.isDownloading).length);
+
   const routeMeta = $derived.by(() => {
     if (ui.route.name === 'library') {
       return {
@@ -70,7 +73,8 @@
         icon: iconFor(ui.route.collectionType)
       };
     }
-    if (ui.route.name === 'mylist') return { title: 'My List', icon: 'bookmark' };
+    if (ui.route.name === 'mylist') return { title: 'My List', icon: 'watchlist' };
+    if (ui.route.name === 'discover') return { title: 'Discover', icon: 'compass' };
     if (ui.route.name === 'settings') return { title: 'Settings', icon: 'settings' };
     if (ui.route.name === 'person') return { title: ui.route.personName ?? 'Person', icon: 'user' };
     if (ui.route.name === 'search') return { title: 'Search', icon: 'search' };
@@ -282,6 +286,22 @@
           Home
         </button>
 
+        <button
+          type="button"
+          class={navLinkClass(ui.route.name === 'discover')}
+          onclick={() => navigate({ name: 'discover' }, { reset: true })}
+          aria-current={ui.route.name === 'discover' ? 'page' : undefined}
+        >
+          Discover
+          {#if activeDownloads > 0}
+            <span
+              class="ml-1 rounded-full bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] leading-none text-primary"
+            >
+              {activeDownloads}
+            </span>
+          {/if}
+        </button>
+
         {#each visibleLibs as view (view.Id)}
           {@const active = ui.route.name === 'library' && ui.route.id === view.Id}
           <button
@@ -484,7 +504,7 @@
             >
               <span
                 class="size-3 shrink-0 rounded-full border border-white/20"
-                style="background-color: {theme.accent}"
+                style="background: linear-gradient(135deg, #{theme.palette.panel} 48%, {theme.accent} 48%)"
               ></span>
               <span class="min-w-0 flex-1 truncate">{theme.name}</span>
               {#if active}
@@ -597,7 +617,7 @@
               onSelect={() => navigate({ name: 'mylist' }, { reset: true })}
               class="relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-[13px] outline-none select-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
             >
-              <Icon name="bookmark" class="size-4" />
+              <Icon name="watchlist" class="size-4" />
               <span>My List</span>
             </DropdownMenu.Item>
             <DropdownMenu.Item
