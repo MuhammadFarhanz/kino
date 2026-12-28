@@ -134,7 +134,7 @@ jobs:
               --draft \
               --target "$TARGET_REF" \
               --title "Kino ${TAG}" \
-              --notes "Building release assets..."
+              --notes ""
           fi
 
   build-linux-native:
@@ -579,36 +579,54 @@ jobs:
           fi
 
       - name: Publish Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          name: Kino ${{ needs.prepare.outputs.tag }}
-          draft: false
-          generate_release_notes: true
-          body: |
-            ## Android Downloads
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -f release-assets/SHA256SUMS.txt ]; then
+            gh release upload "$TAG" release-assets/SHA256SUMS.txt --clobber
+          fi
 
-            - **Android (ARM64, Android 7.0+):** Download `Kino_*_android-arm64.apk` and install it on your device.
+          GENERATED_NOTES=$(gh api "repos/${REPO}/releases/generate-notes" \
+            -f tag_name="$TAG" \
+            --jq '.body' 2>/dev/null || true)
 
-            ## Windows Downloads
+          cat <<'EOF' > release-notes.md
+          ## Android Downloads
 
-            - **Windows x64 (`x86_64`, bundles `libmpv` + codecs):** Download `Kino_*_x64-setup.exe` (NSIS installer), `Kino_*_x64_en-US.msi` (MSI installer), or `Kino_*_x64-portable.zip`.
-            - **Windows ARM64 (`aarch64`, bundles `libmpv` + codecs):** Download `Kino_*_arm64-setup.exe` (NSIS installer) or `Kino_*_arm64-portable.zip`.
+          - **Android (ARM64, Android 7.0+):** Download `Kino_*_android-arm64.apk` and install it on your device.
 
-            ## macOS Downloads
+          ## Windows Downloads
 
-            - **Apple Silicon (`M1`–`M4`, bundles `libmpv` + codecs):** Download `Kino_*_aarch64.dmg`, open it, and drag **Kino** into Applications.
-            - **Intel (`x86_64`, bundles `libmpv` + codecs):** Download `Kino_*_x86_64.dmg`, open it, and drag **Kino** into Applications.
+          - **Windows x64 (`x86_64`, bundles `libmpv` + codecs):** Download `Kino_*_x64-setup.exe` (NSIS installer), `Kino_*_x64_en-US.msi` (MSI installer), or `Kino_*_x64-portable.zip`.
+          - **Windows ARM64 (`aarch64`, bundles `libmpv` + codecs):** Download `Kino_*_arm64-setup.exe` (NSIS installer) or `Kino_*_arm64-portable.zip`.
 
-            ## Linux Downloads
+          ## macOS Downloads
 
-            - **All Distros (Recommended — bundles `libmpv` + codecs):** Download `Kino-*-x86_64.flatpak` and install with:
-              ```sh
-              flatpak install --user ./Kino-*-x86_64.flatpak
-              ```
-            - **Ubuntu / Debian / Mint / Pop!_OS:** Download `*.deb` and install with `sudo apt install ./kino_*.deb`
-            - **Fedora / openSUSE / RHEL:** Download `*.rpm` and install with `sudo dnf install ./kino-*.rpm` (or `sudo zypper install ./kino-*.rpm`)
-            - **Portable (Any Distro — bundles `libmpv`):** Download `*.AppImage`, `chmod +x`, and run
-            - **Arch Linux:** Use [`packaging/arch/PKGBUILD`](https://github.com/MuhammadFarhanz/kino/blob/main/packaging/arch/PKGBUILD) or download the `.tar.gz` archive
-          files: |
-            release-assets/SHA256SUMS.txt
+          - **Apple Silicon (`M1`–`M4`, bundles `libmpv` + codecs):** Download `Kino_*_aarch64.dmg`, open it, and drag **Kino** into Applications.
+          - **Intel (`x86_64`, bundles `libmpv` + codecs):** Download `Kino_*_x86_64.dmg`, open it, and drag **Kino** into Applications.
+
+          ## Linux Downloads
+
+          - **All Distros (Recommended — bundles `libmpv` + codecs):** Download `Kino-*-x86_64.flatpak` and install with:
+            ```sh
+            flatpak install --user ./Kino-*-x86_64.flatpak
+            ```
+          - **Ubuntu / Debian / Mint / Pop!_OS:** Download `*.deb` and install with `sudo apt install ./kino_*.deb`
+          - **Fedora / openSUSE / RHEL:** Download `*.rpm` and install with `sudo dnf install ./kino-*.rpm` (or `sudo zypper install ./kino-*.rpm`)
+          - **Portable (Any Distro — bundles `libmpv`):** Download `*.AppImage`, `chmod +x`, and run
+          - **Arch Linux:** Use [`packaging/arch/PKGBUILD`](https://github.com/MuhammadFarhanz/kino/blob/main/packaging/arch/PKGBUILD) or download the `.tar.gz` archive
+          EOF
+          sed -i 's/^          //' release-notes.md
+
+          if [ -n "$GENERATED_NOTES" ]; then
+            printf '\n---\n\n%s\n' "$GENERATED_NOTES" >> release-notes.md
+          fi
+
+          gh release edit "$TAG" \
+            --draft=false \
+            --latest \
+            --title "Kino ${TAG}" \
+            --notes-file release-notes.md
