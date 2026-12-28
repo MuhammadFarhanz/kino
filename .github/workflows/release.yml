@@ -122,6 +122,21 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "ref=${TARGET_REF}" >> "$GITHUB_OUTPUT"
 
+      - name: Ensure draft GitHub Release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TARGET_REF: ${{ steps.meta.outputs.ref }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --draft \
+              --target "$TARGET_REF" \
+              --title "Kino ${TAG}" \
+              --notes "Building release assets..."
+          fi
+
   build-linux-native:
     name: Build DEB, RPM, AppImage & Tarball
     needs: prepare
@@ -214,15 +229,11 @@ jobs:
           cp kino-*.tar.gz release-native/
           ls -lh release-native/
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-native-bundles
-          path: release-native/*
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: kino-linux-binary
-          path: src-tauri/target/release/kino
+      - name: Upload Linux native bundles to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release upload "$TAG" release-native/* --clobber
 
   build-flatpak:
     name: Build Flatpak Bundle
@@ -234,13 +245,18 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.ref }}
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: kino-linux-binary
-          path: packaging/flatpak
-
-      - name: Mark binary executable
-        run: chmod +x packaging/flatpak/kino
+      - name: Download Linux binary from release tarball
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          TARBALL="kino-${VERSION}-linux-x86_64.tar.gz"
+          gh release download "$TAG" -p "$TARBALL" -D /tmp
+          tar -xzf "/tmp/${TARBALL}" -C /tmp
+          cp "/tmp/kino-${VERSION}-linux-x86_64/kino" packaging/flatpak/kino
+          chmod +x packaging/flatpak/kino
 
       - name: Install Flatpak & Flatpak Builder
         run: |
@@ -277,10 +293,11 @@ jobs:
             --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
           ls -lh "Kino-${VERSION}-x86_64.flatpak"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-flatpak-bundle
-          path: Kino-*-x86_64.flatpak
+      - name: Upload Flatpak bundle to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release upload "$TAG" Kino-*-x86_64.flatpak --clobber
 
   build-macos:
     name: Build macOS DMGs (Apple Silicon + Intel)
@@ -340,10 +357,11 @@ jobs:
             --dmg "Kino_${VERSION}_x86_64.dmg"
           ls -lh "Kino_${VERSION}_aarch64.dmg" "Kino_${VERSION}_x86_64.dmg"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-bundles
-          path: Kino_*.dmg
+      - name: Upload macOS DMGs to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release upload "$TAG" Kino_*.dmg --clobber
 
   build-windows:
     name: Build Windows (${{ matrix.label }})
@@ -423,10 +441,12 @@ jobs:
 
           Get-ChildItem release-windows/
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-bundle-${{ matrix.short_arch }}
-          path: release-windows/*
+      - name: Upload Windows bundles to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release upload "$TAG" release-windows/* --clobber
 
   build-android:
     name: Build Android APK (ARM64)
@@ -520,10 +540,11 @@ jobs:
           rm -f release.keystore aligned.apk "${OUT_APK}.idsig"
           ls -lh release-android/
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android-bundles
-          path: release-android/*
+      - name: Upload Android APK to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release upload "$TAG" release-android/* --clobber
 
   publish-release:
     name: Publish GitHub Release
@@ -542,45 +563,16 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.ref }}
 
-      - uses: actions/download-artifact@v4
-        if: needs.build-linux-native.result == 'success'
-        with:
-          name: linux-native-bundles
-          path: release-assets
-
-      - uses: actions/download-artifact@v4
-        if: needs.build-flatpak.result == 'success'
-        with:
-          name: linux-flatpak-bundle
-          path: release-assets
-
-      - uses: actions/download-artifact@v4
-        if: needs.build-macos.result == 'success'
-        with:
-          name: macos-bundles
-          path: release-assets
-
-      - uses: actions/download-artifact@v4
-        if: needs.build-windows.result == 'success'
-        with:
-          name: windows-bundle-x64
-          path: release-assets
-
-      - uses: actions/download-artifact@v4
-        if: needs.build-windows.result == 'success'
-        with:
-          name: windows-bundle-arm64
-          path: release-assets
-
-      - uses: actions/download-artifact@v4
-        if: needs.build-android.result == 'success'
-        with:
-          name: android-bundles
-          path: release-assets
-
-      - name: Generate SHA256SUMS.txt
-        working-directory: release-assets
+      - name: Download release assets and generate SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh release download "$TAG" --dir release-assets --clobber || true
+          rm -f release-assets/SHA256SUMS.txt
+          cd release-assets
           if [ -n "$(ls -A . 2>/dev/null)" ]; then
             sha256sum * > SHA256SUMS.txt
             cat SHA256SUMS.txt
@@ -591,6 +583,7 @@ jobs:
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: Kino ${{ needs.prepare.outputs.tag }}
+          draft: false
           generate_release_notes: true
           body: |
             ## Android Downloads
@@ -618,4 +611,4 @@ jobs:
             - **Portable (Any Distro — bundles `libmpv`):** Download `*.AppImage`, `chmod +x`, and run
             - **Arch Linux:** Use [`packaging/arch/PKGBUILD`](https://github.com/MuhammadFarhanz/kino/blob/main/packaging/arch/PKGBUILD) or download the `.tar.gz` archive
           files: |
-            release-assets/*
+            release-assets/SHA256SUMS.txt
