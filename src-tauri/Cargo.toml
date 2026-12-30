@@ -1,6 +1,6 @@
 [package]
 name = "kino"
-version = "1.1.0"
+version = "1.1.1"
 description = "Kino — a cinema-style Jellyfin desktop & mobile client"
 edition = "2021"
 rust-version = "1.94"
