@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   patchAndroidManifest,
+  patchMainActivity,
   configureAndroidProject,
   NETWORK_SECURITY_CONFIG_XML
 } from '../scripts/configure-android.mjs';
@@ -24,13 +25,19 @@ const SAMPLE_MANIFEST = `<?xml version="1.0" encoding="utf-8"?>
 </manifest>
 `;
 
+const SAMPLE_MAIN_ACTIVITY = `package dev.freebuff.kino
+
+class MainActivity : TauriActivity()
+`;
+
 describe('configure-android', () => {
-  it('patches AndroidManifest.xml with cleartext traffic, network security config, and configChanges', () => {
+  it('patches AndroidManifest.xml with cleartext traffic, network security config, configChanges, and resizeableActivity', () => {
     const patched = patchAndroidManifest(SAMPLE_MANIFEST);
     assert.match(patched, /android\.permission\.INTERNET/);
     assert.match(patched, /android\.permission\.ACCESS_NETWORK_STATE/);
     assert.match(patched, /android:usesCleartextTraffic="true"/);
     assert.match(patched, /android:networkSecurityConfig="@xml\/network_security_config"/);
+    assert.match(patched, /android:resizeableActivity="true"/);
     assert.match(patched, /smallestScreenSize/);
     assert.match(patched, /uiMode/);
 
@@ -38,18 +45,40 @@ describe('configure-android', () => {
     assert.equal(patchAndroidManifest(patched), patched);
   });
 
-  it('writes network_security_config.xml and patches manifest in a generated android folder', () => {
+  it('patches MainActivity.kt with KinoAndroid bridge for immersive mode, orientation, volume, and brightness', () => {
+    const patched = patchMainActivity(SAMPLE_MAIN_ACTIVITY);
+    assert.match(patched, /^package dev\.freebuff\.kino/m);
+    assert.match(patched, /class MainActivity : TauriActivity\(\)/);
+    assert.match(patched, /addJavascriptInterface\(KinoAndroidBridge\(\), "KinoAndroid"\)/);
+    assert.match(patched, /setPlayerFullscreen/);
+    assert.match(patched, /setImmersive/);
+    assert.match(patched, /setOrientation/);
+    assert.match(patched, /SCREEN_ORIENTATION_SENSOR_LANDSCAPE/);
+    assert.match(patched, /FLAG_KEEP_SCREEN_ON/);
+    assert.match(patched, /AudioManager\.STREAM_MUSIC/);
+    assert.match(patched, /mediaPlaybackRequiresUserGesture = false/);
+
+    // Idempotent on second run.
+    assert.equal(patchMainActivity(patched), patched);
+  });
+
+  it('writes network_security_config.xml and patches manifest + MainActivity in a generated android folder', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kino-android-test-'));
     try {
       const mainDir = path.join(tmp, 'app', 'src', 'main');
-      fs.mkdirSync(mainDir, { recursive: true });
+      const javaDir = path.join(mainDir, 'java', 'dev', 'freebuff', 'kino');
+      fs.mkdirSync(javaDir, { recursive: true });
       fs.writeFileSync(path.join(mainDir, 'AndroidManifest.xml'), SAMPLE_MANIFEST, 'utf8');
+      fs.writeFileSync(path.join(javaDir, 'MainActivity.kt'), SAMPLE_MAIN_ACTIVITY, 'utf8');
 
-      const { manifestPath, netSecPath } = configureAndroidProject(tmp);
+      const { manifestPath, netSecPath, mainActivityPath } = configureAndroidProject(tmp);
       assert.equal(fs.readFileSync(netSecPath, 'utf8'), NETWORK_SECURITY_CONFIG_XML);
       const manifest = fs.readFileSync(manifestPath, 'utf8');
       assert.match(manifest, /android:usesCleartextTraffic="true"/);
       assert.match(manifest, /android:networkSecurityConfig="@xml\/network_security_config"/);
+      assert.ok(mainActivityPath);
+      const activity = fs.readFileSync(mainActivityPath, 'utf8');
+      assert.match(activity, /KinoAndroidBridge/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

@@ -6,7 +6,7 @@
 
 import { deviceProfile, MAX_BITRATE, ANDROID_MAX_BITRATE } from '../device.js';
 import { alternateServerUrl, getDeviceId, normalizeServerUrl } from '../session.js';
-import { isAndroid } from '../tauri.js';
+import { isAndroid, isMobile } from '../tauri.js';
 
 function apiPrefix(session) {
   if (typeof session?.apiPrefix === 'string') return session.apiPrefix;
@@ -16,7 +16,7 @@ function apiPrefix(session) {
 function authHeader(client, deviceId, token) {
   const parts = [
     `Client="${client.name}"`,
-    `Device="${isAndroid ? 'Android' : 'Desktop'}"`,
+    `Device="${isAndroid ? 'Android' : isMobile ? 'Mobile' : 'Desktop'}"`,
     `DeviceId="${deviceId}"`,
     `Version="${client.version}"`
   ];
@@ -640,13 +640,13 @@ export function getPlaybackInfo(client, session, item) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       UserId: session.userId,
-      MaxStreamingBitrate: isAndroid ? ANDROID_MAX_BITRATE : MAX_BITRATE,
+      MaxStreamingBitrate: isMobile ? ANDROID_MAX_BITRATE : MAX_BITRATE,
       DeviceProfile: deviceProfile()
     })
   });
 }
 
-function subtitleUrl(session, itemId, sourceId, index, format = isAndroid ? 'vtt' : 'ass') {
+function subtitleUrl(session, itemId, sourceId, index, format = isMobile ? 'vtt' : 'ass') {
   const path = `${apiPrefix(session)}/Videos/${itemId}/${sourceId}/Subtitles/${index}/Stream.${format}`;
   return appendParams(`${session.server}${path}`, {
     api_key: session.token,
@@ -659,7 +659,7 @@ function externalTextSubtitleStreams(source) {
     (stream) =>
       stream.Type === 'Subtitle' &&
       stream.IsTextSubtitleStream &&
-      (isAndroid || stream.IsExternal === true) &&
+      (isMobile || stream.IsExternal === true) &&
       stream.SupportsExternalStream
   );
 }
@@ -709,7 +709,7 @@ export async function getPlayback(client, session, item) {
   if (method === 'ServerTranscode' && source?.TranscodingUrl) {
     const raw = `${session.server}${source.TranscodingUrl}`;
     const url = /[?&]api_key=/.test(raw) ? raw : appendParams(raw, { api_key: session.token });
-    const subtitles = isAndroid ? collectSubtitleTracks(session, item, source) : [];
+    const subtitles = isMobile ? collectSubtitleTracks(session, item, source) : [];
     return { url, method, subtitles, segments, mediaSourceId, playSessionId, source };
   }
   method = 'DirectPlay';

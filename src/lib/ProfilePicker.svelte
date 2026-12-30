@@ -223,9 +223,9 @@
   }
 </script>
 
-<main class="relative flex min-h-screen flex-col items-center justify-center bg-background px-6 py-12 text-foreground">
+<main class="relative flex min-h-[100dvh] flex-col items-center justify-center overflow-y-auto bg-background px-6 pt-[max(3rem,env(safe-area-inset-top))] pb-[max(3rem,env(safe-area-inset-bottom))] text-foreground">
   {#if oncancel && !adding && !promptUser && !editingProfile && !pinPromptProfile}
-    <div class="absolute top-5 right-6">
+    <div class="absolute top-[max(1.25rem,env(safe-area-inset-top))] right-[max(1.25rem,env(safe-area-inset-right))]">
       <Button variant="ghost" size="sm" onclick={oncancel}>
         <Icon name="x" class="size-4" />
         Back

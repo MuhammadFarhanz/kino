@@ -300,6 +300,7 @@
   #app {
     margin: 0;
     height: 100%;
+    overscroll-behavior: none;
   }
   html.hud-transparent,
   body.hud-transparent,
@@ -331,6 +332,7 @@
   button,
   [role='button'] {
     cursor: pointer;
+    touch-action: manipulation;
   }
   button:disabled {
     cursor: default;
@@ -379,6 +381,7 @@
   }
   .row-scroll {
     scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
   }
   .row-scroll::-webkit-scrollbar {
     display: none;

@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 // Idempotently configures the generated Tauri Android project (`src-tauri/gen/android`)
-// for self-hosted Jellyfin/Emby/Plex/M3U media streaming:
+// for self-hosted Jellyfin/Emby/Plex/M3U media streaming and cinema playback:
 // - Allows cleartext HTTP (LAN servers like http://192.168.1.10:8096) and user CAs
-// - Preserves WebView state across orientation/screen-size changes during video playback
-// - Ensures INTERNET and ACCESS_NETWORK_STATE permissions
+// - Preserves WebView state across orientation/screen-size/fold changes during video playback
+// - Patches MainActivity.kt with a native `window.KinoAndroid` JS bridge for true Android
+//   immersive fullscreen, sensor-landscape/portrait rotation, keep-screen-on, brightness &
+//   media volume gestures, hardware volume keys, and autoplay without forced user gesture.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+export const KINO_PACKAGE = 'dev.freebuff.kino';
 
 export const NETWORK_SECURITY_CONFIG_XML = `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
@@ -22,6 +26,186 @@ export const NETWORK_SECURITY_CONFIG_XML = `<?xml version="1.0" encoding="utf-8"
 
 const REQUIRED_CONFIG_CHANGES =
   'orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode';
+
+export function buildMainActivityKotlin(packageName = KINO_PACKAGE) {
+  return `package ${packageName}
+
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.graphics.Color
+import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+
+class MainActivity : TauriActivity() {
+  @Volatile
+  private var immersiveActive: Boolean = false
+
+  @Suppress("DEPRECATION")
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+
+    // Route hardware volume keys to media volume instead of ringer.
+    volumeControlStream = AudioManager.STREAM_MUSIC
+
+    // Edge-to-edge dark cinema chrome + notch/cutout support.
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    window.statusBarColor = Color.TRANSPARENT
+    window.navigationBarColor = Color.TRANSPARENT
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      window.isNavigationBarContrastEnforced = false
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      val lp = window.attributes
+      lp.layoutInDisplayCutoutMode =
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      window.attributes = lp
+    }
+    val controller = WindowInsetsControllerCompat(window, window.decorView)
+    controller.isAppearanceLightStatusBars = false
+    controller.isAppearanceLightNavigationBars = false
+  }
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    webView.settings.mediaPlaybackRequiresUserGesture = false
+    webView.addJavascriptInterface(KinoAndroidBridge(), "KinoAndroid")
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus && immersiveActive) {
+      applyImmersive(true)
+    }
+  }
+
+  private fun applyImmersive(enabled: Boolean) {
+    immersiveActive = enabled
+    val controller = WindowInsetsControllerCompat(window, window.decorView)
+    controller.systemBarsBehavior =
+      WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    if (enabled) {
+      controller.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+      controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+  }
+
+  private fun applyOrientation(mode: String) {
+    requestedOrientation = when (mode.lowercase()) {
+      "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+      "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+      else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+  }
+
+  private fun applyKeepScreenOn(enabled: Boolean) {
+    if (enabled) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+  }
+
+  private inner class KinoAndroidBridge {
+    @JavascriptInterface
+    fun setImmersive(enabled: Boolean) {
+      runOnUiThread { applyImmersive(enabled) }
+    }
+
+    @JavascriptInterface
+    fun isImmersive(): Boolean = immersiveActive
+
+    @JavascriptInterface
+    fun setOrientation(mode: String) {
+      runOnUiThread { applyOrientation(mode) }
+    }
+
+    @JavascriptInterface
+    fun getOrientation(): String {
+      return if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+        "landscape"
+      } else {
+        "portrait"
+      }
+    }
+
+    @JavascriptInterface
+    fun setPlayerFullscreen(immersive: Boolean, orientation: String) {
+      runOnUiThread {
+        applyImmersive(immersive)
+        applyKeepScreenOn(immersive)
+        applyOrientation(orientation)
+      }
+    }
+
+    @JavascriptInterface
+    fun setKeepScreenOn(enabled: Boolean) {
+      runOnUiThread { applyKeepScreenOn(enabled) }
+    }
+
+    @JavascriptInterface
+    fun getVolume(): Float {
+      val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 1f
+      val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+      if (max <= 0) return 1f
+      val cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+      return (cur.toFloat() / max.toFloat()).coerceIn(0f, 1f)
+    }
+
+    @JavascriptInterface
+    fun setVolume(level: Float) {
+      runOnUiThread {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runOnUiThread
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return@runOnUiThread
+        val clamped = level.coerceIn(0f, 1f)
+        val target = Math.round(clamped * max).coerceIn(0, max)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+      }
+    }
+
+    @JavascriptInterface
+    fun getBrightness(): Float {
+      val current = window.attributes.screenBrightness
+      return if (current >= 0f) current.coerceIn(0.01f, 1f) else 0.5f
+    }
+
+    @JavascriptInterface
+    fun setBrightness(level: Float) {
+      runOnUiThread {
+        val lp = window.attributes
+        lp.screenBrightness = if (level < 0f) {
+          WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        } else {
+          level.coerceIn(0.02f, 1f)
+        }
+        window.attributes = lp
+      }
+    }
+
+    @JavascriptInterface
+    fun isTablet(): Boolean {
+      return resources.configuration.smallestScreenWidthDp >= 600
+    }
+  }
+}
+`;
+}
+
+export function patchMainActivity(kotlinSource) {
+  const src = String(kotlinSource ?? '');
+  const pkgMatch = src.match(/^\s*package\s+([A-Za-z0-9_.]+)/m);
+  const pkg = pkgMatch ? pkgMatch[1] : KINO_PACKAGE;
+  return buildMainActivityKotlin(pkg);
+}
 
 export function patchAndroidManifest(xml) {
   let out = String(xml ?? '');
@@ -61,7 +245,8 @@ export function patchAndroidManifest(xml) {
     return `<application${updated}>`;
   });
 
-  // Ensure <activity ...> preserves WebView on rotation / screen changes.
+  // Ensure <activity ...> preserves WebView on rotation / screen / tablet fold changes
+  // and supports split-screen & tablet multi-window resizing cleanly.
   out = out.replace(/<activity\b([^>]*)>/, (match, attrs) => {
     let updated = attrs;
     if (/android:configChanges=/.test(updated)) {
@@ -72,10 +257,36 @@ export function patchAndroidManifest(xml) {
     } else {
       updated += `\n            android:configChanges="${REQUIRED_CONFIG_CHANGES}"`;
     }
+    if (/android:resizeableActivity=/.test(updated)) {
+      updated = updated.replace(
+        /android:resizeableActivity="[^"]*"/,
+        'android:resizeableActivity="true"'
+      );
+    } else {
+      updated += '\n            android:resizeableActivity="true"';
+    }
     return `<activity${updated}>`;
   });
 
   return out;
+}
+
+function findMainActivityPath(mainDir) {
+  const javaRoot = path.join(mainDir, 'java');
+  if (!fs.existsSync(javaRoot)) return null;
+  const preferred = path.join(javaRoot, ...KINO_PACKAGE.split('.'), 'MainActivity.kt');
+  if (fs.existsSync(preferred)) return preferred;
+
+  const stack = [javaRoot];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile() && entry.name === 'MainActivity.kt') return full;
+    }
+  }
+  return null;
 }
 
 export function configureAndroidProject(androidRoot) {
@@ -98,7 +309,16 @@ export function configureAndroidProject(androidRoot) {
     fs.writeFileSync(manifestPath, manifestAfter, 'utf8');
   }
 
-  return { manifestPath, netSecPath };
+  const mainActivityPath = findMainActivityPath(mainDir);
+  if (mainActivityPath) {
+    const before = fs.readFileSync(mainActivityPath, 'utf8');
+    const after = patchMainActivity(before);
+    if (after !== before) {
+      fs.writeFileSync(mainActivityPath, after, 'utf8');
+    }
+  }
+
+  return { manifestPath, netSecPath, mainActivityPath };
 }
 
 const isDirectRun =
@@ -111,5 +331,11 @@ if (isDirectRun) {
     ? path.resolve(process.argv[2])
     : path.join(repoRoot, 'src-tauri', 'gen', 'android');
   const res = configureAndroidProject(androidRoot);
-  console.log(`Configured Android project:\n  - ${res.manifestPath}\n  - ${res.netSecPath}`);
+  const lines = [
+    'Configured Android project:',
+    `  - ${res.manifestPath}`,
+    `  - ${res.netSecPath}`,
+    ...(res.mainActivityPath ? [`  - ${res.mainActivityPath}`] : [])
+  ];
+  console.log(lines.join('\n'));
 }

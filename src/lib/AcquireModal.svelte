@@ -170,7 +170,7 @@
       <Dialog.Overlay class="animate-fade-in fixed inset-0 z-50 bg-black/80" />
       <Dialog.Content
         bind:ref={scrollEl}
-        class="fixed inset-0 z-[51] m-auto h-fit max-h-[88vh] w-[calc(100%-2rem)] max-w-5xl overflow-y-auto rounded-lg border border-border bg-background shadow-2xl shadow-black/70 outline-none"
+        class="fixed inset-0 z-[51] m-auto h-[100dvh] max-h-[100dvh] w-full overflow-y-auto rounded-none border-0 bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl shadow-black/70 outline-none sm:h-fit sm:max-h-[88vh] sm:w-[calc(100%-2rem)] sm:max-w-5xl sm:rounded-lg sm:border sm:border-border sm:pb-0"
       >
         <Dialog.Title class="sr-only">{active.title}</Dialog.Title>
         <Dialog.Description class="sr-only">
@@ -195,7 +195,7 @@
           <Button
             variant="secondary"
             size="icon-sm"
-            class="absolute top-3 right-3 z-20"
+            class="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-20 size-9 sm:top-3 sm:right-3 sm:size-8"
             onclick={() => onclose?.()}
             aria-label="Close"
             title="Close (Esc)"
@@ -203,7 +203,7 @@
             <Icon name="x" class="size-4" />
           </Button>
 
-          <div class="relative z-10 flex flex-col gap-4 p-5 sm:flex-row sm:items-end sm:p-6">
+          <div class="relative z-10 flex flex-col gap-4 p-4 pt-[max(3.5rem,calc(env(safe-area-inset-top)+2.75rem))] sm:flex-row sm:items-end sm:p-6">
             <div class="relative hidden h-40 w-28 shrink-0 overflow-hidden rounded-lg border border-border/60 shadow-lg sm:block">
               <PosterArt
                 src={active.poster}

@@ -93,7 +93,7 @@
 
   const navItem = (active) =>
     cn(
-      'group relative flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/50',
+      'group relative flex h-11 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/50 md:h-9',
       active
         ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
         : 'text-muted-foreground hover:bg-sidebar-accent/55 hover:text-sidebar-foreground',
@@ -103,7 +103,7 @@
 
 <aside
   class={cn(
-    'fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-sidebar-foreground transition-[width,transform] duration-200 ease-out',
+    'fixed inset-y-0 left-0 z-40 flex w-[min(17.5rem,82vw)] shrink-0 flex-col border-r border-sidebar-border bg-sidebar pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] text-sidebar-foreground transition-[width,transform] duration-200 ease-out md:w-60',
     drawerOnly
       ? 'md:hidden'
       : cn('md:static md:translate-x-0', collapsed ? 'md:w-14' : 'md:w-56'),
@@ -141,17 +141,16 @@
       >
         <Icon name={collapsed ? 'panel-left' : 'panel-left-close'} class="size-4" />
       </Button>
-    {:else}
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        class="size-8 text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-foreground md:hidden"
-        onclick={() => (ui.sidebarOpen = false)}
-        aria-label="Close navigation"
-      >
-        <Icon name="x" class="size-4" />
-      </Button>
     {/if}
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      class="size-9 text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-foreground md:hidden"
+      onclick={() => (ui.sidebarOpen = false)}
+      aria-label="Close navigation"
+    >
+      <Icon name="x" class="size-4" />
+    </Button>
   </div>
 
   <!-- Navigation body -->
@@ -272,8 +271,11 @@
       <!-- Refresh -->
       <button
         type="button"
-        class={cn(navItem(false), 'hidden md:flex')}
-        onclick={triggerRefresh}
+        class={navItem(false)}
+        onclick={() => {
+          ui.sidebarOpen = false;
+          triggerRefresh();
+        }}
         title="Refresh library"
         aria-label="Refresh library"
       >
@@ -292,7 +294,7 @@
       <!-- Theme Switcher -->
       <DropdownMenu.Root bind:open={themeMenuOpen}>
         <DropdownMenu.Trigger
-          class={cn(navItem(themeMenuOpen), 'hidden md:flex')}
+          class={navItem(themeMenuOpen)}
           title="Theme: {currentTheme.name}"
           aria-label="Switch color theme"
         >
@@ -385,7 +387,7 @@
     {#if !drawerOnly && session}
       <DropdownMenu.Root bind:open={userMenuOpen}>
         <DropdownMenu.Trigger
-          class={cn(navItem(userMenuOpen), 'hidden md:flex')}
+          class={navItem(userMenuOpen)}
           title={session.userName}
           aria-label="Account menu"
         >

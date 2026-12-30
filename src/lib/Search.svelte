@@ -152,7 +152,7 @@
 
 <div class="w-full px-4 py-5 pb-10 sm:px-6 md:px-7">
   {#if showInlineSearch}
-    <div class="mx-auto mb-6 hidden max-w-2xl md:block">
+    <div class="mx-auto mb-5 max-w-2xl md:mb-6">
       <div class="relative flex items-center">
         <Icon
           name="search"
@@ -168,7 +168,7 @@
           autocomplete="off"
           spellcheck="false"
           aria-label="Search your library"
-          class="h-10 bg-card pr-10 pl-10 text-sm"
+          class="h-11 bg-card pr-10 pl-10 text-sm md:h-10"
         />
         {#if q}
           <Button
@@ -182,7 +182,7 @@
           </Button>
         {:else}
           <kbd
-            class="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 rounded-sm border border-border/60 bg-muted px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground"
+            class="pointer-events-none absolute top-1/2 right-3 hidden -translate-y-1/2 rounded-sm border border-border/60 bg-muted px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground md:block"
           >
             /
           </kbd>
@@ -193,15 +193,17 @@
 
   {#if !trimmed}
     <div class="mx-auto max-w-3xl">
-      <div class="flex flex-col items-center py-8 text-center">
+      <div class="flex flex-col items-center py-6 text-center sm:py-8">
         <div class="grid size-11 place-items-center rounded-lg border bg-card text-muted-foreground">
           <Icon name="search" class="size-5" />
         </div>
         <h2 class="mt-4 font-display text-3xl">Search your library</h2>
         <p class="mt-1.5 max-w-sm text-sm text-muted-foreground">
-          Find movies, shows and episodes. Press
-          <kbd class="mx-0.5 rounded-sm border bg-muted px-1.5 py-0.5 font-mono text-[11px]">/</kbd>
-          anywhere to focus the search box.
+          Find movies, shows and episodes.<span class="hidden md:inline">
+            Press
+            <kbd class="mx-0.5 rounded-sm border bg-muted px-1.5 py-0.5 font-mono text-[11px]">/</kbd>
+            anywhere to focus the search box.
+          </span>
         </p>
       </div>
 
@@ -255,7 +257,7 @@
   {:else if searching && results === null}
     <div>
       <p class="mb-5 text-sm text-muted-foreground">Searching for “{trimmed}”…</p>
-      <div class="grid grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10">
+      <div class="grid grid-cols-2 gap-x-3 gap-y-4 min-[420px]:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10">
         {#each Array(10) as _, i (i)}
           <div>
             <div class="skeleton aspect-[2/3] w-full rounded-md"></div>
@@ -291,7 +293,7 @@
             <h3 class="font-display text-lg">Movies</h3>
             <span class="text-xs text-muted-foreground tabular-nums">{movies.length}</span>
           </div>
-          <div class="grid grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10">
+          <div class="grid grid-cols-2 gap-x-3 gap-y-4 min-[420px]:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10">
             {#each movies as item (item.Id)}
               <MediaCard {session} {item} fluid />
             {/each}
@@ -305,7 +307,7 @@
             <h3 class="font-display text-lg">Shows</h3>
             <span class="text-xs text-muted-foreground tabular-nums">{series.length}</span>
           </div>
-          <div class="grid grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10">
+          <div class="grid grid-cols-2 gap-x-3 gap-y-4 min-[420px]:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10">
             {#each series as item (item.Id)}
               <MediaCard {session} {item} fluid />
             {/each}
@@ -319,7 +321,7 @@
             <h3 class="font-display text-lg">Episodes</h3>
             <span class="text-xs text-muted-foreground tabular-nums">{episodes.length}</span>
           </div>
-          <div class="grid grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10">
+          <div class="grid grid-cols-2 gap-x-3 gap-y-4 min-[420px]:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10">
             {#each episodes as item (item.Id)}
               <MediaCard {session} {item} fluid showSeries />
             {/each}

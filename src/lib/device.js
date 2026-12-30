@@ -6,7 +6,7 @@
 //   containers/codecs and falls back to Jellyfin/Emby HLS remux/transcode for
 //   MKV, surround codecs (AC3/EAC3/DTS), and bitmap subtitles.
 
-import { isAndroid } from './tauri.js';
+import { isMobile } from './tauri.js';
 
 export const MAX_BITRATE = 160_000_000;
 export const ANDROID_MAX_BITRATE = 80_000_000;
@@ -107,7 +107,7 @@ export function androidDeviceProfile() {
   };
 }
 
-export function deviceProfile(platform = isAndroid ? 'android' : 'desktop') {
+export function deviceProfile(platform = isMobile ? 'android' : 'desktop') {
   if (platform === 'android') {
     return androidDeviceProfile();
   }

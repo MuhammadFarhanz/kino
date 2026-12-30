@@ -17,6 +17,7 @@
   import { startSocket, stopSocket, playerCommand, playstateToCommand } from './socket.js';
   import Sidebar from './Sidebar.svelte';
   import TopBar from './TopBar.svelte';
+  import MobileNav from './MobileNav.svelte';
   import Icon from './Icon.svelte';
   import Input from './ui/Input.svelte';
   import Home from './Home.svelte';
@@ -575,7 +576,7 @@
     <main
       id="main-scroll"
       bind:this={mainEl}
-      class="relative min-h-0 flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]"
+      class="relative min-h-0 flex-1 overflow-y-auto md:pb-[env(safe-area-inset-bottom)]"
     >
       {#if ui.route.name === 'home'}
         <Home {session} />
@@ -606,6 +607,8 @@
         <Home {session} />
       {/if}
     </main>
+
+    <MobileNav />
   </div>
 
   <DetailModal {session} />

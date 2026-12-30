@@ -67,8 +67,8 @@
       }}
       title={monitored ? 'Remove from Wanted' : 'Monitor / Add to Wanted'}
       aria-label={monitored ? 'Remove from Wanted' : 'Add to Wanted'}
-      class="absolute top-1 right-1 grid size-6 place-items-center rounded border border-white/15 bg-black/70 text-white opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100 hover:bg-primary hover:text-primary-foreground {monitored
-        ? 'opacity-100'
+      class="absolute top-1 right-1 grid size-7 place-items-center rounded border border-white/15 bg-black/75 text-white opacity-90 backdrop-blur-sm transition-opacity hover:bg-primary hover:text-primary-foreground sm:size-6 sm:opacity-0 sm:group-hover:opacity-100 {monitored
+        ? 'sm:opacity-100'
         : ''}"
     >
       <Icon name={monitored ? 'check' : 'radar'} class="size-3" />

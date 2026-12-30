@@ -183,7 +183,7 @@
 
 <!-- Toasts -->
 <div
-  class="pointer-events-none fixed right-4 bottom-4 z-[100] flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-2"
+  class="pointer-events-none fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-[100] flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-2 md:bottom-4"
   aria-live="polite"
 >
   {#each ui.toasts as toast (toast.id)}

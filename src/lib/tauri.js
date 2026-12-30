@@ -17,6 +17,22 @@ export const isIOS =
 
 export const isMobile = isAndroid || isIOS;
 
+export function hasCoarsePointer() {
+  if (typeof window === 'undefined') return false;
+  if (isMobile) return true;
+  try {
+    return window.matchMedia('(pointer: coarse)').matches;
+  } catch {
+    return false;
+  }
+}
+
+export function getAndroidBridge() {
+  if (typeof window === 'undefined') return null;
+  const bridge = window.KinoAndroid;
+  return bridge && typeof bridge.setImmersive === 'function' ? bridge : null;
+}
+
 // On mobile (Android/iOS) or plain browser preview, use the built-in HTML5 +
 // HLS.js touch cinema player instead of desktop libmpv.
 export const useWebPlayer = !isTauri || isMobile;

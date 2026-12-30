@@ -83,7 +83,7 @@
   }
 </script>
 
-<main class="relative grid min-h-screen place-items-center overflow-y-auto bg-background px-4 py-10">
+<main class="relative grid min-h-[100dvh] place-items-center overflow-y-auto bg-background px-4 pt-[max(2.5rem,env(safe-area-inset-top))] pb-[max(2.5rem,env(safe-area-inset-bottom))]">
   <div class="w-full max-w-sm">
     <div class="mb-8 flex flex-col items-center text-center">
       <h1 class="font-display text-4xl tracking-wider">Kino</h1>

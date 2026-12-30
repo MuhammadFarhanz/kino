@@ -200,7 +200,7 @@
 
   const iconBtnClass = (active = false) =>
     cn(
-      'relative inline-flex size-8 shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
+      'relative inline-flex size-9 shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 md:size-8',
       overlay
         ? active
           ? 'bg-white/15 text-primary'
@@ -225,7 +225,7 @@
 
 <header
   class={cn(
-    'flex min-h-14 shrink-0 items-center gap-2 border-b px-3 pt-[env(safe-area-inset-top)] sm:px-5',
+    'flex min-h-14 shrink-0 items-center gap-2 border-b pt-[env(safe-area-inset-top)] pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))] sm:px-5',
     mobileOnly && 'md:hidden',
     overlay
       ? 'absolute inset-x-0 top-0 z-30 border-transparent bg-gradient-to-b from-black/80 via-black/35 to-transparent'
@@ -237,12 +237,12 @@
     <Button
       variant="ghost"
       size="icon-sm"
-      class={cn('md:hidden', overlay && 'text-white/80 hover:bg-white/10 hover:text-white')}
+      class={cn('size-9 md:hidden', overlay && 'text-white/80 hover:bg-white/10 hover:text-white')}
       onclick={() => (ui.sidebarOpen = !ui.sidebarOpen)}
       aria-label="Open navigation"
       title="Open navigation"
     >
-      <Icon name="menu" class="size-4" />
+      <Icon name="menu" class="size-5" />
     </Button>
 
     {#if ui.history.length > 0}
@@ -468,7 +468,7 @@
     <!-- Refresh -->
     <button
       type="button"
-      class={iconBtnClass(false)}
+      class={cn(iconBtnClass(false), 'hidden sm:inline-flex')}
       onclick={triggerRefresh}
       aria-label="Refresh library"
       title="Refresh library"
@@ -479,7 +479,7 @@
     <!-- Quick Theme Switcher -->
     <DropdownMenu.Root bind:open={themeMenuOpen}>
       <DropdownMenu.Trigger
-        class={iconBtnClass(themeMenuOpen)}
+        class={cn(iconBtnClass(themeMenuOpen), 'hidden sm:inline-flex')}
         aria-label="Switch color theme"
         title="Theme: {currentTheme.name}"
       >
@@ -534,7 +534,7 @@
     {#if session && onopenprofiles}
       <button
         type="button"
-        class={iconBtnClass(false)}
+        class={cn(iconBtnClass(false), 'hidden sm:inline-flex')}
         onclick={onopenprofiles}
         aria-label="Switch Profile"
         title="Switch Profile"

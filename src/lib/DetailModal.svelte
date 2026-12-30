@@ -250,7 +250,7 @@
       <Dialog.Overlay class="animate-fade-in fixed inset-0 z-50 bg-black/80" />
       <Dialog.Content
         bind:ref={scrollEl}
-        class="fixed inset-0 z-[51] m-auto h-fit max-h-[88vh] w-[calc(100%-2rem)] max-w-5xl overflow-y-auto rounded-lg border border-border bg-background shadow-2xl shadow-black/70 outline-none"
+        class="fixed inset-0 z-[51] m-auto h-[100dvh] max-h-[100dvh] w-full overflow-y-auto rounded-none border-0 bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl shadow-black/70 outline-none sm:h-fit sm:max-h-[88vh] sm:w-[calc(100%-2rem)] sm:max-w-5xl sm:rounded-lg sm:border sm:border-border sm:pb-0"
       >
         <Dialog.Title class="sr-only">
           {item.Type === 'Episode' && item.SeriesName ? item.SeriesName : item.Name}
@@ -272,7 +272,7 @@
           <Button
             variant="secondary"
             size="icon-sm"
-            class="absolute top-3 right-3 z-20"
+            class="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-20 size-9 sm:top-3 sm:right-3 sm:size-8"
             onclick={closeDetail}
             aria-label="Close details"
             title="Close (Esc)"
@@ -280,7 +280,7 @@
             <Icon name="x" class="size-4" />
           </Button>
 
-          <div class="relative z-10 flex min-h-[240px] flex-col justify-end gap-2 p-5 pt-16 sm:min-h-[290px] sm:p-7 sm:pt-20">
+          <div class="relative z-10 flex min-h-[220px] flex-col justify-end gap-2 p-4 pt-[max(4rem,calc(env(safe-area-inset-top)+3rem))] sm:min-h-[290px] sm:p-7 sm:pt-20">
             <div class="flex flex-wrap items-center gap-2">
               <Badge variant="secondary">{kindLabel}</Badge>
               {#if item.UserData?.IsFavorite}
@@ -409,9 +409,9 @@
                   {@const pct = progressPercent(ep)}
                   {@const epPlayed = ep.UserData?.Played}
                   <div
-                    class="group flex items-start gap-3 rounded-md p-2 transition-colors hover:bg-accent/50 sm:gap-4"
+                    class="group flex items-start gap-2.5 rounded-md p-2 transition-colors hover:bg-accent/50 sm:gap-4"
                   >
-                    <span class="w-5 shrink-0 pt-1 text-right text-xs text-muted-foreground tabular-nums">
+                    <span class="hidden w-5 shrink-0 pt-1 text-right text-xs text-muted-foreground tabular-nums sm:inline">
                       {ep.IndexNumber ?? index + 1}
                     </span>
                     <button
@@ -444,8 +444,10 @@
                     </button>
 
                     <div class="min-w-0 flex-1">
-                      <div class="flex items-baseline justify-between gap-3">
-                        <h4 class="truncate text-sm font-medium">{ep.Name}</h4>
+                      <div class="flex items-baseline justify-between gap-2 sm:gap-3">
+                        <h4 class="truncate text-sm font-medium">
+                          <span class="mr-1 font-mono text-xs text-muted-foreground sm:hidden">{ep.IndexNumber ?? index + 1}.</span>{ep.Name}
+                        </h4>
                         <span class="shrink-0 text-xs text-muted-foreground">
                           {formatRuntime(ep.RunTimeTicks)}
                         </span>
@@ -459,7 +461,7 @@
                         <Button
                           variant="outline"
                           size="sm"
-                          class="h-7 px-2.5"
+                          class="h-8 px-3 sm:h-7 sm:px-2.5"
                           onclick={() => playEpisode(ep)}
                         >
                           <Icon name="play" class="size-3" />
@@ -468,7 +470,7 @@
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          class="size-7 text-muted-foreground"
+                          class="size-8 text-muted-foreground sm:size-7"
                           onclick={(event) => {
                             event.stopPropagation();
                             togglePlayed(session, ep);

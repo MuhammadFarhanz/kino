@@ -508,7 +508,7 @@
     </div>
 
     <div class="flex flex-wrap items-center gap-2">
-      <div class="inline-flex rounded-lg border border-border bg-card p-1">
+      <div class="no-scrollbar inline-flex max-w-full overflow-x-auto rounded-lg border border-border bg-card p-1">
         {#each [
           ['discover', 'Discover', 0],
           ['indexers', 'Indexer Search', 0],
@@ -518,7 +518,7 @@
           <button
             type="button"
             onclick={() => (activeTab = id)}
-            class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors {activeTab === id
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors {activeTab === id
               ? 'bg-primary text-primary-foreground'
               : 'text-muted-foreground hover:text-foreground'}"
           >
@@ -606,12 +606,12 @@
         {/if}
       </div>
 
-      <div class="inline-flex shrink-0 rounded-md border border-border bg-card p-0.5">
+      <div class="grid shrink-0 grid-cols-4 rounded-md border border-border bg-card p-0.5 sm:inline-flex">
         {#each [['all', 'All'], ['series', 'TV Shows'], ['anime', 'Anime'], ['movie', 'Movies']] as [val, label] (val)}
           <button
             type="button"
             onclick={() => onFilterChange(val)}
-            class="rounded px-3 py-1 text-xs font-medium transition-colors {mediaFilter === val
+            class="rounded px-2.5 py-1.5 text-xs font-medium transition-colors sm:px-3 sm:py-1 {mediaFilter === val
               ? 'bg-secondary text-foreground'
               : 'text-muted-foreground hover:text-foreground'}"
           >

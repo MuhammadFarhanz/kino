@@ -4,6 +4,7 @@
   import { startPlayback } from './playback.svelte.js';
   import { episodeCode, formatRuntime, progressPercent, remainingText } from './format.js';
   import { cn } from './utils.js';
+  import { hasCoarsePointer } from './tauri.js';
   import Icon from './Icon.svelte';
 
   let {
@@ -19,8 +20,16 @@
 
   let hovered = $state(false);
   let hoverTimer = null;
+  const isTouchDevice = hasCoarsePointer();
+
+  function canHover() {
+    if (isTouchDevice) return false;
+    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    return window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  }
 
   function onCardEnter() {
+    if (!canHover()) return;
     if (hoverTimer) clearTimeout(hoverTimer);
     hoverTimer = setTimeout(() => {
       hoverTimer = null;
@@ -132,11 +141,13 @@
   <div
     class={cn(
       'group/card relative shrink-0',
-      fluid ? 'grid-card-contain w-full' : 'card-contain w-[142px] sm:w-[156px] lg:w-[168px]'
+      fluid ? 'grid-card-contain w-full' : 'card-contain w-[124px] sm:w-[148px] md:w-[156px] lg:w-[168px]'
     )}
     onmouseenter={onCardEnter}
     onmouseleave={onCardMouseLeave}
-    onfocusin={() => (hovered = true)}
+    onfocusin={() => {
+      if (canHover()) hovered = true;
+    }}
     onfocusout={onCardLeave}
   >
     <div
@@ -239,11 +250,13 @@
   <div
     class={cn(
       'group/card relative shrink-0',
-      fluid ? 'grid-card-contain w-full' : 'card-contain w-[252px] sm:w-[288px] lg:w-[316px]'
+      fluid ? 'grid-card-contain w-full' : 'card-contain w-[228px] sm:w-[272px] lg:w-[316px]'
     )}
     onmouseenter={onCardEnter}
     onmouseleave={onCardMouseLeave}
-    onfocusin={() => (hovered = true)}
+    onfocusin={() => {
+      if (canHover()) hovered = true;
+    }}
     onfocusout={onCardLeave}
   >
     <div
@@ -304,6 +317,31 @@
             {#if onremove}
               <button
                 class="grid size-7 place-items-center rounded-full text-white/85 transition-colors outline-none hover:bg-destructive hover:text-destructive-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                onclick={remove}
+                title={removeLabel}
+                aria-label={removeLabel}
+              >
+                <Icon name="x" class="size-3.5" />
+              </button>
+            {/if}
+          </div>
+        {:else if isTouchDevice && (playOnClick || onremove)}
+          <div
+            class="absolute top-1.5 right-1.5 flex items-center gap-1 rounded-full border border-white/15 bg-black/70 p-0.5 backdrop-blur-sm"
+          >
+            {#if playOnClick}
+              <button
+                class="grid size-7 place-items-center rounded-full text-white/90 active:bg-white/20"
+                onclick={info}
+                title="More info"
+                aria-label="More info"
+              >
+                <Icon name="info" class="size-3.5" />
+              </button>
+            {/if}
+            {#if onremove}
+              <button
+                class="grid size-7 place-items-center rounded-full text-white/90 active:bg-destructive"
                 onclick={remove}
                 title={removeLabel}
                 aria-label={removeLabel}

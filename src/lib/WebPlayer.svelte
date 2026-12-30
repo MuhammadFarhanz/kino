@@ -10,6 +10,7 @@
     registerWebPlayerHandlers
   } from './playback.svelte.js';
   import { ui, notify } from './state.svelte.js';
+  import { isMobile, hasCoarsePointer, getAndroidBridge } from './tauri.js';
   import { searchSubtitles } from './subtitles.js';
   import { fetchSubtitleAsVttBlobUrl } from './srt.js';
   import Icon from './Icon.svelte';
@@ -43,10 +44,19 @@
   let speed = $state(1.0);
   let bufferedEnd = $state(0);
   let fullscreen = $state(false);
+  let isLandscape = $state(false);
+  let isTabletDevice = $state(false);
   let videoMode = $state('fit');
   let showRemaining = $state(false);
   let errorMsg = $state('');
   let needsTapToPlay = $state(false);
+  let controlsLocked = $state(false);
+  let reloadNonce = $state(0);
+
+  // Gesture HUD (brightness / volume)
+  let brightness = $state(1); // 0.15..1.0 CSS fallback or native 0.02..1.0
+  let nativeBrightnessActive = $state(false);
+  let gestureHud = $state(null); // { kind: 'brightness' | 'volume', value: number }
 
   // Tracks
   let subTracks = $state([]); // [{ id, url, title, lang, isDefault, blobUrl }]
@@ -76,9 +86,17 @@
   let hideTimer = null;
   let toastTimer = null;
   let seekIndicatorTimer = null;
+  let gestureHudTimer = null;
   let lastTapTime = 0;
   let lastTapSide = '';
+  let accumulatedSeek = 0;
   let singleTapTimer = null;
+
+  // Pointer & pinch tracking on video surface
+  const activePointers = new Map();
+  let gestureState = null; // { pointerId, startX, startY, mode: null | 'brightness' | 'volume', startValue, moved }
+  let pinchStartDist = 0;
+  let pinchTriggered = false;
 
   const cfg = $derived(player.web);
   const currentFit = $derived(
@@ -99,6 +117,41 @@
     if (bg === 'none') return 'transparent';
     return 'rgba(0, 0, 0, 0.45)';
   });
+  const subBottomOffset = $derived.by(() => {
+    const p = cfg?.subtitlePosition ?? 100;
+    if (p <= 80) return '18%';
+    if (p <= 90) return '10%';
+    return '4%';
+  });
+
+  const canRotate = $derived(
+    Boolean(getAndroidBridge()) || isMobile || hasCoarsePointer()
+  );
+
+  function syncViewportMetrics() {
+    if (typeof window === 'undefined') return;
+    isLandscape = window.innerWidth > window.innerHeight;
+    const bridge = getAndroidBridge();
+    if (bridge && typeof bridge.isTablet === 'function') {
+      try {
+        isTabletDevice = Boolean(bridge.isTablet());
+      } catch {
+        isTabletDevice = Math.min(window.innerWidth, window.innerHeight) >= 600;
+      }
+      if (isTabletDevice) {
+        try {
+          fullscreen = Boolean(bridge.isImmersive?.());
+        } catch {
+          /* ignore */
+        }
+      } else {
+        fullscreen = isLandscape;
+      }
+    } else {
+      isTabletDevice = Math.min(window.innerWidth, window.innerHeight) >= 600;
+      fullscreen = Boolean(document.fullscreenElement);
+    }
+  }
 
   function formatTime(seconds) {
     if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -118,6 +171,14 @@
     toastTimer = setTimeout(() => {
       toastText = '';
     }, 1500);
+  }
+
+  function showGestureHud(kind, value) {
+    gestureHud = { kind, value: Math.max(0, Math.min(1, value)) };
+    if (gestureHudTimer) clearTimeout(gestureHudTimer);
+    gestureHudTimer = setTimeout(() => {
+      gestureHud = null;
+    }, 900);
   }
 
   function resetHideTimer() {
@@ -159,6 +220,14 @@
   }
 
   async function requestWakeLock() {
+    const bridge = getAndroidBridge();
+    if (bridge) {
+      try {
+        bridge.setKeepScreenOn?.(true);
+      } catch {
+        /* ignore */
+      }
+    }
     try {
       if ('wakeLock' in navigator && !wakeLock) {
         wakeLock = await navigator.wakeLock.request('screen');
@@ -172,6 +241,14 @@
   }
 
   async function releaseWakeLock() {
+    const bridge = getAndroidBridge();
+    if (bridge) {
+      try {
+        bridge.setKeepScreenOn?.(false);
+      } catch {
+        /* ignore */
+      }
+    }
     if (wakeLock) {
       try {
         await wakeLock.release();
@@ -185,6 +262,31 @@
   function isHlsUrl(url) {
     if (!url) return false;
     return /\.m3u8(?:[?#]|$)/i.test(url) || /\/hls\//i.test(url) || /master\.m3u8/i.test(url);
+  }
+
+  function syncTextTracks() {
+    if (!videoEl?.textTracks) return;
+    const linePos =
+      (cfg?.subtitlePosition ?? 100) <= 80
+        ? -6
+        : (cfg?.subtitlePosition ?? 100) <= 90
+          ? -4
+          : -2;
+    for (let i = 0; i < videoEl.textTracks.length; i++) {
+      const track = videoEl.textTracks[i];
+      track.mode = activeSubBlobUrl ? 'showing' : 'disabled';
+      if (activeSubBlobUrl && track.cues) {
+        for (let c = 0; c < track.cues.length; c++) {
+          try {
+            if ('line' in track.cues[c] && track.cues[c].line === 'auto') {
+              track.cues[c].line = linePos;
+            }
+          } catch {
+            /* read-only cue in some engines */
+          }
+        }
+      }
+    }
   }
 
   function syncMediaSession() {
@@ -233,6 +335,14 @@
     revealHud();
   }
 
+  function toggleMute() {
+    if (!videoEl) return;
+    videoEl.muted = !videoEl.muted;
+    muted = videoEl.muted;
+    showToast(muted ? 'Muted' : 'Unmuted');
+    revealHud();
+  }
+
   function seekAbsolute(targetSec) {
     if (!videoEl) return;
     const maxDur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : dur;
@@ -242,15 +352,22 @@
     onWebProgress(clamped, maxDur, videoEl.paused);
   }
 
-  function seekBy(deltaSec) {
+  function seekBy(deltaSec, { accumulate = false } = {}) {
     if (!videoEl) return;
     const base = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : pos;
     seekAbsolute(base + deltaSec);
-    seekIndicator = { side: deltaSec < 0 ? 'left' : 'right', delta: deltaSec };
+    const side = deltaSec < 0 ? 'left' : 'right';
+    if (accumulate && seekIndicator && seekIndicator.side === side) {
+      accumulatedSeek += deltaSec;
+    } else {
+      accumulatedSeek = deltaSec;
+    }
+    seekIndicator = { side, delta: accumulatedSeek };
     if (seekIndicatorTimer) clearTimeout(seekIndicatorTimer);
     seekIndicatorTimer = setTimeout(() => {
       seekIndicator = null;
-    }, 650);
+      accumulatedSeek = 0;
+    }, 700);
   }
 
   function setSpeed(next) {
@@ -275,6 +392,13 @@
       activeAudioId = id;
       const track = audioTracks.find((t) => t.id === id);
       showToast(track ? `Audio: ${track.name}` : 'Audio updated');
+    } else if (videoEl?.audioTracks && id >= 0) {
+      for (let i = 0; i < videoEl.audioTracks.length; i++) {
+        videoEl.audioTracks[i].enabled = i === id;
+      }
+      activeAudioId = id;
+      const track = audioTracks.find((t) => t.id === id);
+      showToast(track ? `Audio: ${track.name}` : 'Audio updated');
     }
     menu = null;
     resetHideTimer();
@@ -284,6 +408,7 @@
     activeSubId = id;
     if (id === 'off') {
       activeSubBlobUrl = '';
+      syncTextTracks();
       menu = null;
       showToast('Subtitles off');
       resetHideTimer();
@@ -298,6 +423,7 @@
         track.blobUrl = blobUrl;
       }
       activeSubBlobUrl = track.blobUrl;
+      requestAnimationFrame(() => syncTextTracks());
       showToast(`Subtitles: ${track.title}`);
     } catch (err) {
       activeSubId = 'off';
@@ -344,16 +470,78 @@
     await selectSubtitle(id);
   }
 
+  async function toggleOrientation() {
+    const bridge = getAndroidBridge();
+    const target = isLandscape ? 'portrait' : 'landscape';
+    if (bridge) {
+      try {
+        bridge.setImmersive?.(true);
+        bridge.setOrientation?.(target);
+        if (!isTabletDevice) fullscreen = target === 'landscape';
+        showToast(target === 'landscape' ? 'Landscape' : 'Portrait');
+        revealHud();
+        return;
+      } catch {
+        /* fallback below */
+      }
+    }
+    try {
+      await screen.orientation?.lock?.(target);
+      showToast(target === 'landscape' ? 'Landscape' : 'Portrait');
+    } catch {
+      showToast('Rotate your device to switch orientation');
+    }
+    revealHud();
+  }
+
   async function toggleFullscreen() {
+    const bridge = getAndroidBridge();
+    // Native Tauri Android bridge: WRY's WebChromeClient cancels HTML5 requestFullscreen,
+    // so drive Android immersive bars + sensor-landscape directly through MainActivity.
+    if (bridge) {
+      try {
+        if (isTabletDevice) {
+          const nextImmersive = !fullscreen;
+          bridge.setImmersive?.(nextImmersive);
+          fullscreen = nextImmersive;
+          showToast(nextImmersive ? 'Fullscreen' : 'Show system bars');
+        } else {
+          const enterLandscape = !isLandscape;
+          if (enterLandscape) {
+            bridge.setPlayerFullscreen?.(true, 'landscape');
+            fullscreen = true;
+            showToast('Landscape fullscreen');
+          } else {
+            bridge.setImmersive?.(true);
+            bridge.setOrientation?.('portrait');
+            fullscreen = false;
+            showToast('Portrait');
+          }
+        }
+        revealHud();
+        return;
+      } catch {
+        /* fallback to web APIs */
+      }
+    }
+
+    // Standard web Fullscreen API + iOS Safari native video fullscreen fallback.
     try {
       if (!document.fullscreenElement) {
         if (containerEl?.requestFullscreen) {
           await containerEl.requestFullscreen();
-        }
-        try {
-          await screen.orientation?.lock?.('landscape');
-        } catch {
-          /* orientation lock may not be allowed */
+          try {
+            await screen.orientation?.lock?.('landscape');
+          } catch {
+            /* orientation lock may not be allowed */
+          }
+        } else if (typeof videoEl?.webkitEnterFullscreen === 'function') {
+          videoEl.webkitEnterFullscreen();
+        } else {
+          // If fullscreen API isn't supported (e.g. embedded fullscreen WebView without bridge),
+          // cycle Fit <-> Fill so the button still gives an immediate cinema zoom toggle.
+          setDisplayMode(videoMode === 'fit' ? 'fill' : 'fit');
+          return;
         }
       } else {
         await document.exitFullscreen();
@@ -364,15 +552,45 @@
         }
       }
     } catch {
-      /* fullscreen not supported */
+      setDisplayMode(videoMode === 'fit' ? 'fill' : 'fit');
+      return;
     }
     revealHud();
+  }
+
+  function toggleLock() {
+    controlsLocked = !controlsLocked;
+    menu = null;
+    hudVisible = true;
+    showToast(controlsLocked ? 'Controls locked' : 'Controls unlocked');
+    resetHideTimer();
+  }
+
+  function retryPlayback() {
+    errorMsg = '';
+    buffering = true;
+    loadedUrlKey = '';
+    reloadNonce += 1;
   }
 
   function triggerNext() {
     const curPos = videoEl?.currentTime ?? pos;
     const curDur = Number.isFinite(videoEl?.duration) ? videoEl.duration : dur;
     onWebNextRequested(curPos, curDur, startedPlayback);
+  }
+
+  function exitNativePlayerMode() {
+    const bridge = getAndroidBridge();
+    if (bridge) {
+      try {
+        bridge.setPlayerFullscreen?.(false, 'auto');
+        bridge.setBrightness?.(-1);
+      } catch {
+        /* ignore */
+      }
+    }
+    nativeBrightnessActive = false;
+    brightness = 1;
   }
 
   function closePlayer(wantNext = false) {
@@ -386,6 +604,9 @@
       screen.orientation?.unlock?.();
     } catch {
       /* ignore */
+    }
+    if (!wantNext) {
+      exitNativePlayerMode();
     }
     destroyHls();
     clearBlobUrls();
@@ -458,9 +679,171 @@
     return dur - pos <= 60;
   });
 
-  // Tap & double-tap gesture handling on the video surface
+  // Touch & pointer gesture handling on video surface:
+  // - Single tap: toggle HUD
+  // - Double tap left/right: seek -10s / +10s (accumulates rapid taps)
+  // - Vertical swipe left/right: brightness / volume
+  // - Two-finger pinch: Fit <-> Fill zoom
+  function pointerDistance(a, b) {
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
+  function onSurfacePointerDown(event) {
+    if (event.button && event.button !== 0) return;
+    activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+    if (activePointers.size === 2 && !controlsLocked) {
+      const pts = [...activePointers.values()];
+      pinchStartDist = pointerDistance(pts[0], pts[1]);
+      pinchTriggered = false;
+      gestureState = null;
+      return;
+    }
+
+    if (activePointers.size === 1) {
+      const rect = containerEl?.getBoundingClientRect();
+      const relX = rect && rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.5;
+      const bridge = getAndroidBridge();
+      let startVal = 0.5;
+      if (relX < 0.5) {
+        if (bridge && typeof bridge.getBrightness === 'function') {
+          try {
+            startVal = Number(bridge.getBrightness()) || 0.5;
+          } catch {
+            startVal = brightness;
+          }
+        } else {
+          startVal = brightness;
+        }
+      } else if (bridge && typeof bridge.getVolume === 'function') {
+        try {
+          startVal = Number(bridge.getVolume()) || 0.5;
+        } catch {
+          startVal = videoEl?.volume ?? 1;
+        }
+      } else {
+        startVal = videoEl?.volume ?? 1;
+      }
+      gestureState = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        side: relX < 0.5 ? 'left' : 'right',
+        mode: null,
+        startValue: startVal,
+        moved: false,
+        isTouch: event.pointerType === 'touch'
+      };
+    }
+  }
+
+  function onSurfacePointerMove(event) {
+    if (activePointers.has(event.pointerId)) {
+      activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
+
+    if (activePointers.size === 2 && !controlsLocked && pinchStartDist > 0 && !pinchTriggered) {
+      const pts = [...activePointers.values()];
+      const dist = pointerDistance(pts[0], pts[1]);
+      const delta = dist - pinchStartDist;
+      if (Math.abs(delta) > 36) {
+        pinchTriggered = true;
+        if (delta > 0 && videoMode !== 'fill') setDisplayMode('fill');
+        else if (delta < 0 && videoMode !== 'fit') setDisplayMode('fit');
+      }
+      return;
+    }
+
+    if (
+      !gestureState ||
+      gestureState.pointerId !== event.pointerId ||
+      controlsLocked ||
+      menu ||
+      !gestureState.isTouch
+    ) {
+      return;
+    }
+
+    const dx = event.clientX - gestureState.startX;
+    const dy = event.clientY - gestureState.startY;
+    if (!gestureState.mode) {
+      if (Math.abs(dy) > 18 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+        gestureState.mode = gestureState.side === 'left' ? 'brightness' : 'volume';
+        gestureState.moved = true;
+      } else if (Math.abs(dx) > 18) {
+        gestureState.moved = true;
+      }
+    }
+
+    if (gestureState.mode) {
+      const rect = containerEl?.getBoundingClientRect();
+      const range = Math.max(180, (rect?.height ?? 360) * 0.55);
+      const nextVal = Math.max(0, Math.min(1, gestureState.startValue + -dy / range));
+      const bridge = getAndroidBridge();
+
+      if (gestureState.mode === 'brightness') {
+        const clamped = Math.max(0.05, nextVal);
+        brightness = clamped;
+        if (bridge && typeof bridge.setBrightness === 'function') {
+          try {
+            bridge.setBrightness(clamped);
+            nativeBrightnessActive = true;
+          } catch {
+            nativeBrightnessActive = false;
+          }
+        }
+        showGestureHud('brightness', clamped);
+      } else if (gestureState.mode === 'volume') {
+        if (bridge && typeof bridge.setVolume === 'function') {
+          try {
+            bridge.setVolume(nextVal);
+          } catch {
+            if (videoEl) {
+              videoEl.volume = nextVal;
+              videoEl.muted = nextVal === 0;
+              muted = videoEl.muted;
+            }
+          }
+        } else if (videoEl) {
+          videoEl.volume = nextVal;
+          videoEl.muted = nextVal === 0;
+          muted = videoEl.muted;
+        }
+        showGestureHud('volume', nextVal);
+      }
+    }
+  }
+
+  function onSurfacePointerCancel(event) {
+    activePointers.delete(event.pointerId);
+    if (gestureState?.pointerId === event.pointerId) {
+      gestureState = null;
+    }
+    if (activePointers.size < 2) {
+      pinchStartDist = 0;
+      pinchTriggered = false;
+    }
+  }
+
   function onSurfacePointerUp(event) {
     if (event.button && event.button !== 0) return;
+    const wasGesture = Boolean(gestureState?.moved || pinchTriggered);
+    activePointers.delete(event.pointerId);
+    if (gestureState?.pointerId === event.pointerId) {
+      gestureState = null;
+    }
+    if (activePointers.size === 0) {
+      pinchStartDist = 0;
+      pinchTriggered = false;
+    }
+    if (wasGesture) return;
+
+    if (controlsLocked) {
+      hudVisible = !hudVisible;
+      if (hudVisible) resetHideTimer();
+      return;
+    }
+
     if (menu) {
       menu = null;
       resetHideTimer();
@@ -472,14 +855,13 @@
     const side = relX < 0.35 ? 'left' : relX > 0.65 ? 'right' : 'center';
     const now = Date.now();
 
-    if (side !== 'center' && side === lastTapSide && now - lastTapTime < 300) {
+    if (side !== 'center' && side === lastTapSide && now - lastTapTime < 320) {
       if (singleTapTimer) {
         clearTimeout(singleTapTimer);
         singleTapTimer = null;
       }
-      lastTapTime = 0;
-      lastTapSide = '';
-      seekBy(side === 'left' ? -10 : 10);
+      lastTapTime = now;
+      seekBy(side === 'left' ? -10 : 10, { accumulate: true });
       return;
     }
 
@@ -551,13 +933,18 @@
     }
   }
 
-  // Load media whenever cfg.url / cfg.itemId changes
+  // Load media whenever cfg.url / cfg.itemId changes (and reset key cleanly on close)
   let loadedUrlKey = '';
   $effect(() => {
     const current = cfg;
     const video = videoEl;
-    if (!current || !video) return;
-    const key = `${current.itemId ?? ''}|${current.url ?? ''}`;
+    const nonce = reloadNonce;
+    if (!current) {
+      loadedUrlKey = '';
+      return;
+    }
+    if (!video) return;
+    const key = `${current.itemId ?? ''}|${current.url ?? ''}|${nonce}`;
     if (key === loadedUrlKey) return;
     loadedUrlKey = key;
 
@@ -569,6 +956,7 @@
       buffering = true;
       errorMsg = '';
       needsTapToPlay = false;
+      controlsLocked = false;
       pos = current.startSeconds ?? 0;
       dur = 0;
       bufferedEnd = 0;
@@ -581,6 +969,18 @@
       activeSubBlobUrl = '';
       menu = null;
       hudVisible = true;
+
+      // Enter Android immersive mode automatically when starting playback.
+      const bridge = getAndroidBridge();
+      if (bridge) {
+        try {
+          bridge.setImmersive?.(true);
+          bridge.setKeepScreenOn?.(true);
+        } catch {
+          /* ignore */
+        }
+      }
+      syncViewportMetrics();
 
       // Build subtitle track list
       const initialSubs = (current.subtitles ?? []).map(([url, title, lang, isDefault], i) => ({
@@ -687,13 +1087,18 @@
   });
 
   onMount(() => {
+    syncViewportMetrics();
+
     const unregister = registerWebPlayerHandlers({
       onCommand: handleRemoteCommand,
       onStop: () => closePlayer(false)
     });
 
     const onFsChange = () => {
-      fullscreen = Boolean(document.fullscreenElement);
+      syncViewportMetrics();
+    };
+    const onResize = () => {
+      syncViewportMetrics();
     };
     const onKeyDown = (event) => {
       if (!player.web) return;
@@ -713,6 +1118,9 @@
       } else if (event.key === 'f' || event.key === 'F') {
         event.preventDefault();
         toggleFullscreen();
+      } else if (event.key === 'm' || event.key === 'M') {
+        event.preventDefault();
+        toggleMute();
       } else if (event.key === 'n' || event.key === 'N') {
         if (cfg?.hasNext) {
           event.preventDefault();
@@ -722,16 +1130,22 @@
     };
 
     document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
       unregister();
       document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
       window.removeEventListener('keydown', onKeyDown);
       if (hideTimer) clearTimeout(hideTimer);
       if (toastTimer) clearTimeout(toastTimer);
       if (seekIndicatorTimer) clearTimeout(seekIndicatorTimer);
+      if (gestureHudTimer) clearTimeout(gestureHudTimer);
       if (singleTapTimer) clearTimeout(singleTapTimer);
+      exitNativePlayerMode();
       destroyHls();
       clearBlobUrls();
       releaseWakeLock();
@@ -743,8 +1157,8 @@
 {#if cfg}
   <div
     bind:this={containerEl}
-    class="kino-web-player fixed inset-0 z-[80] flex items-center justify-center bg-black text-white select-none"
-    style="--kino-sub-scale: {subScaleCss}; --kino-sub-bg: {subBgCss};"
+    class="kino-web-player fixed inset-0 z-[80] flex h-[100dvh] w-full touch-none items-center justify-center overflow-hidden bg-black text-white select-none"
+    style="--kino-sub-scale: {subScaleCss}; --kino-sub-bg: {subBgCss}; --kino-sub-bottom: {subBottomOffset};"
     role="region"
     aria-label="Video player"
   >
@@ -755,12 +1169,33 @@
       class="size-full bg-black"
       style="object-fit: {currentFit};"
       playsinline
+      webkit-playsinline="true"
       autoplay
+      onpointerdown={onSurfacePointerDown}
+      onpointermove={onSurfacePointerMove}
       onpointerup={onSurfacePointerUp}
+      onpointercancel={onSurfacePointerCancel}
       onloadedmetadata={() => {
         if (!videoEl) return;
         dur = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
         ready = true;
+        // Detect native HTML5 audioTracks when not using HLS.js
+        if (!hls && videoEl.audioTracks && videoEl.audioTracks.length > 1) {
+          const list = [];
+          let enabledIdx = 0;
+          for (let i = 0; i < videoEl.audioTracks.length; i++) {
+            const t = videoEl.audioTracks[i];
+            if (t.enabled) enabledIdx = i;
+            list.push({
+              id: i,
+              name: t.label || t.language || `Audio ${i + 1}`,
+              lang: t.language || ''
+            });
+          }
+          audioTracks = list;
+          activeAudioId = enabledIdx;
+        }
+        syncTextTracks();
       }}
       oncanplay={() => {
         buffering = false;
@@ -813,17 +1248,52 @@
       }}
     >
       {#if activeSubBlobUrl}
-        <track kind="subtitles" src={activeSubBlobUrl} default />
+        {#key activeSubBlobUrl}
+          <track kind="subtitles" src={activeSubBlobUrl} default onload={syncTextTracks} />
+        {/key}
       {/if}
     </video>
+
+    <!-- Software brightness dim overlay (fallback when native Android brightness isn't used) -->
+    {#if !nativeBrightnessActive && brightness < 0.99}
+      <div
+        class="pointer-events-none absolute inset-0 z-[5] bg-black"
+        style="opacity: {Math.max(0, Math.min(0.82, 1 - brightness))};"
+      ></div>
+    {/if}
+
+    <!-- Brightness / Volume vertical swipe HUD -->
+    {#if gestureHud}
+      <div
+        class="pointer-events-none absolute top-1/2 left-1/2 z-30 flex -translate-x-1/2 -translate-y-1/2 items-center gap-3 rounded-full border border-white/15 bg-black/80 px-4 py-2.5 backdrop-blur-md"
+      >
+        <Icon
+          name={gestureHud.kind === 'brightness'
+            ? 'sun'
+            : gestureHud.value === 0
+              ? 'volume-x'
+              : 'volume'}
+          class="size-4 shrink-0 text-white"
+        />
+        <div class="h-1.5 w-24 overflow-hidden rounded-full bg-white/25">
+          <div
+            class="h-full rounded-full bg-primary"
+            style="width: {Math.round(gestureHud.value * 100)}%"
+          ></div>
+        </div>
+        <span class="w-8 text-right font-mono text-xs font-medium tabular-nums text-white/90">
+          {Math.round(gestureHud.value * 100)}%
+        </span>
+      </div>
+    {/if}
 
     <!-- Double-tap seek indicator -->
     {#if seekIndicator}
       <div
-        class="pointer-events-none absolute top-1/2 -translate-y-1/2 rounded-full bg-black/70 px-4 py-2.5 font-mono text-sm font-semibold text-white backdrop-blur-md {seekIndicator.side ===
+        class="pointer-events-none absolute top-1/2 z-20 -translate-y-1/2 rounded-full bg-black/70 px-4 py-2.5 font-mono text-sm font-semibold text-white backdrop-blur-md {seekIndicator.side ===
         'left'
-          ? 'left-10'
-          : 'right-10'}"
+          ? 'left-8 sm:left-14'
+          : 'right-8 sm:right-14'}"
       >
         {seekIndicator.delta > 0 ? `+${seekIndicator.delta}s` : `${seekIndicator.delta}s`}
       </div>
@@ -832,7 +1302,7 @@
     <!-- Toast pill -->
     {#if toastText}
       <div
-        class="pointer-events-none absolute top-16 left-1/2 z-30 -translate-x-1/2 rounded-full border border-white/15 bg-black/80 px-3.5 py-1.5 text-xs font-medium text-white backdrop-blur-md"
+        class="pointer-events-none absolute top-[max(4rem,calc(env(safe-area-inset-top)+3rem))] left-1/2 z-30 -translate-x-1/2 rounded-full border border-white/15 bg-black/80 px-3.5 py-1.5 text-xs font-medium text-white backdrop-blur-md"
       >
         {toastText}
       </div>
@@ -857,22 +1327,55 @@
       >
         <Icon name="circle-x" class="size-10 text-destructive" />
         <p class="mt-3 max-w-md text-sm text-white/90">{errorMsg}</p>
+        <div class="mt-5 flex items-center gap-2.5">
+          <button
+            type="button"
+            onclick={retryPlayback}
+            class="rounded-md bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground active:opacity-90"
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            onclick={() => closePlayer(false)}
+            class="rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-medium text-white active:bg-white/20"
+          >
+            Back to library
+          </button>
+        </div>
+      </div>
+    {/if}
+
+    <!-- Locked Controls Pill -->
+    {#if controlsLocked && !errorMsg}
+      <div
+        class="pointer-events-none absolute inset-0 z-20 flex items-start justify-end p-4 pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] transition-opacity duration-200 {hudVisible
+          ? 'opacity-100'
+          : 'opacity-0'}"
+      >
         <button
           type="button"
-          onclick={() => closePlayer(false)}
-          class="mt-5 rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-medium text-white active:bg-white/20"
+          onclick={(e) => {
+            e.stopPropagation();
+            toggleLock();
+          }}
+          aria-label="Unlock controls"
+          class="flex items-center gap-2 rounded-full border border-white/25 bg-black/80 px-4 py-2.5 text-xs font-semibold text-white shadow-xl backdrop-blur-md active:scale-95 {hudVisible
+            ? 'pointer-events-auto'
+            : 'pointer-events-none'}"
         >
-          Back to library
+          <Icon name="unlock" class="size-4 text-primary" />
+          <span>Unlock</span>
         </button>
       </div>
     {/if}
 
     <!-- Skip Intro / Recap / Credits floating pill -->
-    {#if activeSkip && !errorMsg}
+    {#if activeSkip && !errorMsg && !controlsLocked}
       <div
-        class="absolute right-4 z-20 flex items-center gap-1.5 transition-all {hudVisible
-          ? 'bottom-28'
-          : 'bottom-6'}"
+        class="absolute right-[max(1rem,env(safe-area-inset-right))] z-20 flex items-center gap-1.5 transition-all {hudVisible
+          ? 'bottom-[max(7rem,calc(env(safe-area-inset-bottom)+6.25rem))]'
+          : 'bottom-[max(1.25rem,env(safe-area-inset-bottom))]'}"
       >
         <button
           type="button"
@@ -881,7 +1384,7 @@
             seekAbsolute(activeSkip.target + 0.05);
             showToast(`Skipped ${activeSkip.segmentKind}`);
           }}
-          class="flex items-center gap-2 rounded-md border border-white/25 bg-black/85 px-4 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-md active:scale-95"
+          class="flex items-center gap-2 rounded-md border border-white/25 bg-black/85 px-4 py-2.5 text-xs font-semibold text-white shadow-lg backdrop-blur-md active:scale-95"
         >
           <span>{activeSkip.label}</span>
           <Icon name="skip-forward" class="size-3.5" />
@@ -895,16 +1398,16 @@
             dismissedSkipKeys = next;
           }}
           aria-label="Dismiss skip"
-          class="grid size-8 place-items-center rounded-md border border-white/15 bg-black/75 text-white/75 backdrop-blur-md"
+          class="grid size-9 place-items-center rounded-md border border-white/15 bg-black/75 text-white/75 backdrop-blur-md"
         >
           <Icon name="x" class="size-3.5" />
         </button>
       </div>
-    {:else if showNextCard && !errorMsg}
+    {:else if showNextCard && !errorMsg && !controlsLocked}
       <div
-        class="absolute right-4 z-20 flex items-center gap-2 rounded-lg border border-white/20 bg-black/85 p-2.5 shadow-xl backdrop-blur-md transition-all {hudVisible
-          ? 'bottom-28'
-          : 'bottom-6'}"
+        class="absolute right-[max(1rem,env(safe-area-inset-right))] z-20 flex items-center gap-2 rounded-lg border border-white/20 bg-black/85 p-2.5 shadow-xl backdrop-blur-md transition-all {hudVisible
+          ? 'bottom-[max(7rem,calc(env(safe-area-inset-bottom)+6.25rem))]'
+          : 'bottom-[max(1.25rem,env(safe-area-inset-bottom))]'}"
       >
         <button
           type="button"
@@ -921,7 +1424,7 @@
             <span class="block font-mono text-[10px] tracking-wider text-white/60 uppercase">
               Up Next
             </span>
-            <span class="block max-w-[12rem] truncate text-xs font-semibold text-white">
+            <span class="block max-w-[11rem] truncate text-xs font-semibold text-white">
               {cfg.nextTitle || 'Next Episode'}
             </span>
             {#if cfg.nextSubtitle}
@@ -936,7 +1439,7 @@
             dismissedNext = true;
           }}
           aria-label="Dismiss next episode"
-          class="grid size-7 shrink-0 place-items-center rounded-md text-white/65 hover:bg-white/10"
+          class="grid size-8 shrink-0 place-items-center rounded-md text-white/65 hover:bg-white/10"
         >
           <Icon name="x" class="size-3.5" />
         </button>
@@ -944,255 +1447,321 @@
     {/if}
 
     <!-- HUD Controls Overlay -->
-    <div
-      class="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between transition-opacity duration-200 {hudVisible
-        ? 'opacity-100'
-        : 'opacity-0'}"
-    >
-      <!-- Top Bar -->
+    {#if !controlsLocked}
       <div
-        class="flex items-start justify-between gap-3 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-8 {hudVisible
-          ? 'pointer-events-auto'
-          : 'pointer-events-none'}"
+        class="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between transition-opacity duration-200 {hudVisible
+          ? 'opacity-100'
+          : 'opacity-0'}"
       >
-        <div class="flex min-w-0 items-center gap-2.5">
-          <button
-            type="button"
-            onclick={() => closePlayer(false)}
-            aria-label="Close player"
-            class="grid size-10 shrink-0 place-items-center rounded-full bg-white/10 text-white active:bg-white/25"
-          >
-            <Icon name="arrow-left" class="size-5" />
-          </button>
-          <div class="min-w-0">
-            <h2 class="truncate font-sans text-sm font-semibold tracking-normal text-white normal-case sm:text-base">
-              {cfg.title}
-            </h2>
-            {#if cfg.subtitle}
-              <p class="truncate text-xs text-white/70">{cfg.subtitle}</p>
-            {/if}
-          </div>
-        </div>
-
-        <div class="flex shrink-0 items-center gap-2">
-          {#if cfg.playbackMode}
-            <span
-              class="hidden rounded-sm border border-white/15 bg-black/50 px-2 py-0.5 font-mono text-[10px] tracking-wider text-white/75 uppercase sm:inline-block"
-            >
-              {cfg.playbackMode}
-            </span>
-          {/if}
-          <button
-            type="button"
-            onclick={toggleFullscreen}
-            aria-label={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-            class="grid size-10 place-items-center rounded-full bg-white/10 text-white active:bg-white/25"
-          >
-            <Icon name={fullscreen ? 'minimize' : 'maximize'} class="size-4" />
-          </button>
-        </div>
-      </div>
-
-      <!-- Center Transport Controls -->
-      <div
-        class="flex items-center justify-center gap-8 {hudVisible
-          ? 'pointer-events-auto'
-          : 'pointer-events-none'}"
-      >
-        <button
-          type="button"
-          onclick={(e) => {
-            e.stopPropagation();
-            seekBy(-10);
-            resetHideTimer();
-          }}
-          aria-label="Rewind 10 seconds"
-          class="grid size-12 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm active:scale-95"
-        >
-          <span class="font-mono text-xs font-semibold">-10</span>
-        </button>
-
-        <button
-          type="button"
-          onclick={(e) => {
-            e.stopPropagation();
-            togglePlay();
-          }}
-          aria-label={paused ? 'Play' : 'Pause'}
-          class="grid size-16 place-items-center rounded-full bg-white/95 text-black shadow-xl active:scale-95"
-        >
-          {#if buffering && !paused}
-            <span
-              class="size-6 animate-spin rounded-full border-2 border-black/20 border-t-black"
-            ></span>
-          {:else if paused}
-            <Icon name="play" class="ml-0.5 size-7 fill-current" />
-          {:else}
-            <Icon name="pause" class="size-7 fill-current" />
-          {/if}
-        </button>
-
-        <button
-          type="button"
-          onclick={(e) => {
-            e.stopPropagation();
-            seekBy(10);
-            resetHideTimer();
-          }}
-          aria-label="Forward 10 seconds"
-          class="grid size-12 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm active:scale-95"
-        >
-          <span class="font-mono text-xs font-semibold">+10</span>
-        </button>
-      </div>
-
-      <!-- Bottom Scrubber & Action Bar -->
-      <div
-        class="bg-gradient-to-t from-black/90 via-black/55 to-transparent px-4 pt-6 pb-[max(1rem,env(safe-area-inset-bottom))] {hudVisible
-          ? 'pointer-events-auto'
-          : 'pointer-events-none'}"
-      >
-        <!-- Seek Bar -->
+        <!-- Top Bar -->
         <div
-          bind:this={seekBarEl}
-          class="relative flex h-9 cursor-pointer touch-none items-center"
-          onpointerdown={onSeekPointerDown}
-          onpointermove={onSeekPointerMove}
-          onpointerup={onSeekPointerUp}
-          onpointercancel={onSeekPointerUp}
-          role="slider"
-          tabindex="0"
-          aria-label="Seek timeline"
-          aria-valuemin="0"
-          aria-valuemax={Math.round(dur)}
-          aria-valuenow={Math.round(effectivePos)}
+          class="kino-hud-top flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/45 to-transparent pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-6 pl-[max(0.75rem,env(safe-area-inset-left))] sm:px-5 sm:pb-8 {hudVisible
+            ? 'pointer-events-auto'
+            : 'pointer-events-none'}"
         >
-          <div class="relative h-1.5 w-full overflow-hidden rounded-full bg-white/25">
-            <div
-              class="absolute inset-y-0 left-0 bg-white/35"
-              style="width: {bufferedPct}%"
-            ></div>
-            <div
-              class="absolute inset-y-0 left-0 bg-primary"
-              style="width: {progressPct}%"
-            ></div>
+          <div class="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onclick={(e) => {
+                e.stopPropagation();
+                closePlayer(false);
+              }}
+              aria-label="Close player"
+              class="grid size-10 shrink-0 place-items-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20 active:bg-white/25"
+            >
+              <Icon name="arrow-left" class="size-5" />
+            </button>
+            <div class="min-w-0">
+              <h2 class="truncate font-sans text-sm font-semibold tracking-normal text-white normal-case sm:text-base">
+                {cfg.title}
+              </h2>
+              {#if cfg.subtitle}
+                <p class="truncate text-xs text-white/70">{cfg.subtitle}</p>
+              {/if}
+            </div>
           </div>
-          <div
-            class="pointer-events-none absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-md"
-            style="left: {progressPct}%"
-          ></div>
+
+          <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {#if cfg.playbackMode}
+              <span
+                class="hidden rounded-sm border border-white/15 bg-black/50 px-2 py-0.5 font-mono text-[10px] tracking-wider text-white/75 uppercase md:inline-block"
+              >
+                {cfg.playbackMode}
+              </span>
+            {/if}
+
+            <!-- Screen Lock (essential for phones/tablets) -->
+            <button
+              type="button"
+              onclick={(e) => {
+                e.stopPropagation();
+                toggleLock();
+              }}
+              aria-label="Lock controls"
+              title="Lock controls"
+              class="grid size-10 place-items-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20 active:bg-white/25"
+            >
+              <Icon name="lock" class="size-4" />
+            </button>
+
+            <!-- Rotate button on mobile / tablet -->
+            {#if canRotate}
+              <button
+                type="button"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  toggleOrientation();
+                }}
+                aria-label="Rotate screen"
+                title={isLandscape ? 'Switch to portrait' : 'Switch to landscape'}
+                class="grid size-10 place-items-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20 active:bg-white/25"
+              >
+                <Icon name="rotate" class="size-4" />
+              </button>
+            {/if}
+
+            <!-- Fullscreen / Immersive toggle -->
+            <button
+              type="button"
+              onclick={(e) => {
+                e.stopPropagation();
+                toggleFullscreen();
+              }}
+              aria-label={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              title={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              class="grid size-10 place-items-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20 active:bg-white/25"
+            >
+              <Icon name={fullscreen ? 'minimize' : 'maximize'} class="size-4" />
+            </button>
+          </div>
         </div>
 
-        <!-- Time & Controls Row -->
-        <div class="mt-1 flex items-center justify-between gap-2">
+        <!-- Center Transport Controls -->
+        <div
+          class="kino-hud-center flex items-center justify-center gap-7 sm:gap-10 {hudVisible
+            ? 'pointer-events-auto'
+            : 'pointer-events-none'}"
+        >
           <button
             type="button"
             onclick={(e) => {
               e.stopPropagation();
-              showRemaining = !showRemaining;
+              seekBy(-10);
               resetHideTimer();
             }}
-            class="font-mono text-xs text-white/85 tabular-nums"
+            aria-label="Rewind 10 seconds"
+            class="grid size-12 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-transform hover:bg-black/70 active:scale-95 sm:size-13"
           >
-            {formatTime(effectivePos)}
-            <span class="text-white/45"> / </span>
-            {showRemaining && dur > 0 ? `-${formatTime(Math.max(0, dur - effectivePos))}` : formatTime(dur)}
+            <span class="font-mono text-xs font-semibold">-10</span>
           </button>
 
-          <div class="flex items-center gap-1.5">
-            <!-- Subtitles -->
+          <button
+            type="button"
+            onclick={(e) => {
+              e.stopPropagation();
+              togglePlay();
+            }}
+            aria-label={paused ? 'Play' : 'Pause'}
+            class="grid size-15 place-items-center rounded-full bg-white/95 text-black shadow-xl transition-transform active:scale-95 sm:size-16"
+          >
+            {#if buffering && !paused}
+              <span
+                class="size-6 animate-spin rounded-full border-2 border-black/20 border-t-black"
+              ></span>
+            {:else if paused}
+              <Icon name="play" class="ml-0.5 size-7 fill-current" />
+            {:else}
+              <Icon name="pause" class="size-7 fill-current" />
+            {/if}
+          </button>
+
+          <button
+            type="button"
+            onclick={(e) => {
+              e.stopPropagation();
+              seekBy(10);
+              resetHideTimer();
+            }}
+            aria-label="Forward 10 seconds"
+            class="grid size-12 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-transform hover:bg-black/70 active:scale-95 sm:size-13"
+          >
+            <span class="font-mono text-xs font-semibold">+10</span>
+          </button>
+        </div>
+
+        <!-- Bottom Scrubber & Action Bar -->
+        <div
+          class="kino-hud-bottom bg-gradient-to-t from-black/90 via-black/55 to-transparent pt-5 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] sm:px-5 sm:pt-6 {hudVisible
+            ? 'pointer-events-auto'
+            : 'pointer-events-none'}"
+        >
+          <!-- Seek Bar -->
+          <div
+            bind:this={seekBarEl}
+            class="relative flex h-10 cursor-pointer touch-none items-center"
+            onpointerdown={onSeekPointerDown}
+            onpointermove={onSeekPointerMove}
+            onpointerup={onSeekPointerUp}
+            onpointercancel={onSeekPointerUp}
+            role="slider"
+            tabindex="0"
+            aria-label="Seek timeline"
+            aria-valuemin="0"
+            aria-valuemax={Math.round(dur)}
+            aria-valuenow={Math.round(effectivePos)}
+          >
+            <div class="relative h-1.5 w-full overflow-hidden rounded-full bg-white/25">
+              <div
+                class="absolute inset-y-0 left-0 bg-white/35"
+                style="width: {bufferedPct}%"
+              ></div>
+              <div
+                class="absolute inset-y-0 left-0 bg-primary"
+                style="width: {progressPct}%"
+              ></div>
+            </div>
+            <div
+              class="pointer-events-none absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-md transition-transform {scrubbing
+                ? 'scale-125'
+                : ''}"
+              style="left: {progressPct}%"
+            ></div>
+          </div>
+
+          <!-- Time & Controls Row (never overflows 360px portrait) -->
+          <div class="mt-0.5 flex items-center justify-between gap-2">
             <button
               type="button"
               onclick={(e) => {
                 e.stopPropagation();
-                menu = menu === 'sub' ? null : 'sub';
+                showRemaining = !showRemaining;
+                resetHideTimer();
               }}
-              aria-label="Subtitles"
-              class="inline-flex h-9 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors {activeSubId !==
-              'off'
-                ? 'bg-primary/25 text-primary'
-                : 'bg-white/10 text-white/90'}"
+              class="shrink-0 py-1 font-mono text-[11px] text-white/85 tabular-nums sm:text-xs"
             >
-              <Icon name="captions" class="size-4" />
-              <span class="hidden sm:inline">Subtitles</span>
+              {formatTime(effectivePos)}
+              <span class="text-white/45">/</span>
+              {showRemaining && dur > 0 ? `-${formatTime(Math.max(0, dur - effectivePos))}` : formatTime(dur)}
             </button>
 
-            <!-- Audio tracks (when HLS exposes multiple tracks) -->
-            {#if audioTracks.length > 1}
+            <div class="no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto sm:gap-1.5">
+              <!-- Mute (tablets & desktop web) -->
               <button
                 type="button"
                 onclick={(e) => {
                   e.stopPropagation();
-                  menu = menu === 'audio' ? null : 'audio';
+                  toggleMute();
                 }}
-                aria-label="Audio tracks"
-                class="inline-flex h-9 items-center gap-1.5 rounded-md bg-white/10 px-2.5 text-xs font-medium text-white/90"
+                aria-label={muted ? 'Unmute' : 'Mute'}
+                class="hidden h-9 shrink-0 items-center justify-center rounded-md bg-white/10 px-2.5 text-white/90 hover:bg-white/20 sm:inline-flex"
               >
-                <Icon name="audio" class="size-4" />
-                <span class="hidden sm:inline">Audio</span>
+                <Icon name={muted ? 'volume-x' : 'volume'} class="size-4" />
               </button>
-            {/if}
 
-            <!-- Speed -->
-            <button
-              type="button"
-              onclick={(e) => {
-                e.stopPropagation();
-                menu = menu === 'speed' ? null : 'speed';
-              }}
-              aria-label="Playback speed"
-              class="inline-flex h-9 items-center rounded-md bg-white/10 px-2.5 font-mono text-xs font-medium text-white/90"
-            >
-              {speed}×
-            </button>
-
-            <!-- Aspect mode -->
-            <button
-              type="button"
-              onclick={(e) => {
-                e.stopPropagation();
-                menu = menu === 'display' ? null : 'display';
-              }}
-              aria-label="Video aspect mode"
-              class="inline-flex h-9 items-center rounded-md bg-white/10 px-2.5 text-xs font-medium text-white/90"
-            >
-              {VIDEO_MODES.find((m) => m.id === videoMode)?.label ?? 'Fit'}
-            </button>
-
-            <!-- Next Episode -->
-            {#if cfg.hasNext}
+              <!-- Subtitles -->
               <button
                 type="button"
                 onclick={(e) => {
                   e.stopPropagation();
-                  triggerNext();
+                  menu = menu === 'sub' ? null : 'sub';
                 }}
-                aria-label="Next episode"
-                class="inline-flex h-9 items-center gap-1 rounded-md bg-white/15 px-2.5 text-xs font-medium text-white"
+                aria-label="Subtitles"
+                class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors {activeSubId !==
+                'off'
+                  ? 'bg-primary/25 text-primary'
+                  : 'bg-white/10 text-white/90 hover:bg-white/20'}"
               >
-                <Icon name="skip-forward" class="size-4" />
-                <span class="hidden sm:inline">Next</span>
+                <Icon name="captions" class="size-4" />
+                <span class="hidden sm:inline">Subtitles</span>
               </button>
-            {/if}
+
+              <!-- Audio tracks -->
+              {#if audioTracks.length > 1}
+                <button
+                  type="button"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    menu = menu === 'audio' ? null : 'audio';
+                  }}
+                  aria-label="Audio tracks"
+                  class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-white/10 px-2.5 text-xs font-medium text-white/90 hover:bg-white/20"
+                >
+                  <Icon name="audio" class="size-4" />
+                  <span class="hidden sm:inline">Audio</span>
+                </button>
+              {/if}
+
+              <!-- Speed -->
+              <button
+                type="button"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  menu = menu === 'speed' ? null : 'speed';
+                }}
+                aria-label="Playback speed"
+                class="inline-flex h-9 shrink-0 items-center rounded-md bg-white/10 px-2.5 font-mono text-xs font-medium text-white/90 hover:bg-white/20"
+              >
+                {speed}×
+              </button>
+
+              <!-- Aspect mode -->
+              <button
+                type="button"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  menu = menu === 'display' ? null : 'display';
+                }}
+                aria-label="Video aspect mode"
+                class="inline-flex h-9 shrink-0 items-center rounded-md bg-white/10 px-2.5 text-xs font-medium text-white/90 hover:bg-white/20"
+              >
+                {VIDEO_MODES.find((m) => m.id === videoMode)?.label ?? 'Fit'}
+              </button>
+
+              <!-- Next Episode -->
+              {#if cfg.hasNext}
+                <button
+                  type="button"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    triggerNext();
+                  }}
+                  aria-label="Next episode"
+                  class="inline-flex h-9 shrink-0 items-center gap-1 rounded-md bg-white/15 px-2.5 text-xs font-medium text-white hover:bg-white/25"
+                >
+                  <Icon name="skip-forward" class="size-4" />
+                  <span class="hidden sm:inline">Next</span>
+                </button>
+              {/if}
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    {/if}
 
     <!-- Bottom-Sheet / Popover Menus -->
-    {#if menu}
+    {#if menu && !controlsLocked}
+      <button
+        type="button"
+        aria-label="Close menu"
+        class="fixed inset-0 z-25 bg-black/45"
+        onclick={(e) => {
+          e.stopPropagation();
+          menu = null;
+          resetHideTimer();
+        }}
+      ></button>
       <div
-        class="absolute right-4 bottom-20 z-30 max-h-[60vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-white/15 bg-zinc-950/95 p-2 shadow-2xl backdrop-blur-lg"
+        class="absolute inset-x-3 bottom-[max(1rem,env(safe-area-inset-bottom))] z-30 mx-auto max-h-[65dvh] w-auto max-w-sm overflow-y-auto rounded-xl border border-white/15 bg-zinc-950/95 p-2 shadow-2xl backdrop-blur-lg sm:inset-x-auto sm:right-[max(1.25rem,env(safe-area-inset-right))] sm:bottom-20 sm:mx-0 sm:w-80"
         role="menu"
       >
         {#if menu === 'sub'}
-          <div class="flex items-center justify-between px-2 py-1.5">
+          <div class="flex items-center justify-between px-2.5 py-2">
             <span class="label-silk text-white/60">Subtitles</span>
             {#if (ui.prefs.subtitlePlugins ?? []).some((p) => p.enabled !== false)}
               <button
                 type="button"
                 onclick={runSubtitlePluginSearch}
-                class="rounded-sm bg-white/10 px-2 py-1 text-[11px] font-medium text-primary"
+                class="rounded-sm bg-white/10 px-2.5 py-1 text-[11px] font-medium text-primary"
               >
                 Search online
               </button>
@@ -1201,55 +1770,55 @@
           <button
             type="button"
             onclick={() => selectSubtitle('off')}
-            class="flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-xs {activeSubId ===
+            class="flex min-h-11 w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs {activeSubId ===
             'off'
               ? 'bg-white/15 font-semibold text-primary'
               : 'text-white/85 hover:bg-white/10'}"
           >
             <span>Off</span>
             {#if activeSubId === 'off'}
-              <Icon name="check" class="size-3.5 text-primary" />
+              <Icon name="check" class="size-4 text-primary" />
             {/if}
           </button>
           {#each subTracks as track (track.id)}
             <button
               type="button"
               onclick={() => selectSubtitle(track.id)}
-              class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs {activeSubId ===
+              class="flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-3 py-2 text-left text-xs {activeSubId ===
               track.id
                 ? 'bg-white/15 font-semibold text-primary'
                 : 'text-white/85 hover:bg-white/10'}"
             >
               <span class="truncate">{track.title}</span>
               {#if activeSubId === track.id}
-                <Icon name="check" class="size-3.5 shrink-0 text-primary" />
+                <Icon name="check" class="size-4 shrink-0 text-primary" />
               {/if}
             </button>
           {/each}
           {#if subTracks.length === 0}
-            <p class="px-2.5 py-2 text-xs text-white/50">No subtitle tracks available.</p>
+            <p class="px-3 py-2.5 text-xs text-white/50">No subtitle tracks available.</p>
           {/if}
         {:else if menu === 'subadd'}
-          <div class="flex items-center justify-between px-2 py-1.5">
+          <div class="flex items-center justify-between px-2.5 py-2">
             <span class="label-silk text-white/60">Online Subtitles</span>
             <button
               type="button"
               onclick={() => (menu = 'sub')}
-              class="text-xs text-white/70"
+              class="px-2 py-1 text-xs text-white/75"
             >
               Back
             </button>
           </div>
           {#if subSearching}
-            <p class="px-2.5 py-4 text-center text-xs text-white/70">Searching plugins…</p>
+            <p class="px-3 py-4 text-center text-xs text-white/70">Searching plugins…</p>
           {:else if subSearchError}
-            <p class="px-2.5 py-3 text-xs text-destructive">{subSearchError}</p>
+            <p class="px-3 py-3 text-xs text-destructive">{subSearchError}</p>
           {:else}
             {#each subSearchResults as res, idx (res.url || idx)}
               <button
                 type="button"
                 onclick={() => attachPluginSubtitle(res)}
-                class="flex w-full flex-col rounded-md px-2.5 py-2 text-left text-xs text-white/90 hover:bg-white/10"
+                class="flex min-h-11 w-full flex-col justify-center rounded-md px-3 py-2 text-left text-xs text-white/90 hover:bg-white/10"
               >
                 <span class="truncate font-medium">{res.title || res.lang || 'Subtitle'}</span>
                 {#if res.source || res.lang}
@@ -1261,53 +1830,53 @@
             {/each}
           {/if}
         {:else if menu === 'audio'}
-          <div class="label-silk px-2 py-1.5 text-white/60">Audio Track</div>
+          <div class="label-silk px-2.5 py-2 text-white/60">Audio Track</div>
           {#each audioTracks as track (track.id)}
             <button
               type="button"
               onclick={() => selectAudioTrack(track.id)}
-              class="flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-xs {activeAudioId ===
+              class="flex min-h-11 w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs {activeAudioId ===
               track.id
                 ? 'bg-white/15 font-semibold text-primary'
                 : 'text-white/85 hover:bg-white/10'}"
             >
               <span class="truncate">{track.name}</span>
               {#if activeAudioId === track.id}
-                <Icon name="check" class="size-3.5 text-primary" />
+                <Icon name="check" class="size-4 text-primary" />
               {/if}
             </button>
           {/each}
         {:else if menu === 'speed'}
-          <div class="label-silk px-2 py-1.5 text-white/60">Playback Speed</div>
+          <div class="label-silk px-2.5 py-2 text-white/60">Playback Speed</div>
           {#each SPEEDS as s (s)}
             <button
               type="button"
               onclick={() => setSpeed(s)}
-              class="flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left font-mono text-xs {speed ===
+              class="flex min-h-11 w-full items-center justify-between rounded-md px-3 py-2 text-left font-mono text-xs {speed ===
               s
                 ? 'bg-white/15 font-semibold text-primary'
                 : 'text-white/85 hover:bg-white/10'}"
             >
               <span>{s}×</span>
               {#if speed === s}
-                <Icon name="check" class="size-3.5 text-primary" />
+                <Icon name="check" class="size-4 text-primary" />
               {/if}
             </button>
           {/each}
         {:else if menu === 'display'}
-          <div class="label-silk px-2 py-1.5 text-white/60">Video Aspect</div>
+          <div class="label-silk px-2.5 py-2 text-white/60">Video Aspect</div>
           {#each VIDEO_MODES as mode (mode.id)}
             <button
               type="button"
               onclick={() => setDisplayMode(mode.id)}
-              class="flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-xs {videoMode ===
+              class="flex min-h-11 w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs {videoMode ===
               mode.id
                 ? 'bg-white/15 font-semibold text-primary'
                 : 'text-white/85 hover:bg-white/10'}"
             >
               <span>{mode.label}</span>
               {#if videoMode === mode.id}
-                <Icon name="check" class="size-3.5 text-primary" />
+                <Icon name="check" class="size-4 text-primary" />
               {/if}
             </button>
           {/each}
@@ -1323,5 +1892,16 @@
     background-color: var(--kino-sub-bg, rgba(0, 0, 0, 0.45));
     color: #ffffff;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  }
+  .kino-web-player video::-webkit-media-text-track-container {
+    transform: translateY(calc(-1 * var(--kino-sub-bottom, 4%)));
+  }
+  @media (max-height: 430px) {
+    .kino-hud-top {
+      padding-bottom: 0.75rem;
+    }
+    .kino-hud-bottom {
+      padding-top: 0.75rem;
+    }
   }
 </style>

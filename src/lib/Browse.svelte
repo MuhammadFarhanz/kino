@@ -235,7 +235,9 @@
       </p>
     </div>
     <div class="flex shrink-0 items-center gap-1.5">
-      <QuickSearch />
+      <div class="hidden md:block">
+        <QuickSearch />
+      </div>
       <Button
         variant="ghost"
         size="icon-sm"
@@ -321,7 +323,7 @@
       </Button>
     </div>
 
-    <div class="ml-auto">
+    <div class="no-scrollbar w-full overflow-x-auto sm:ml-auto sm:w-auto">
       <Tabs
         items={filterTabs}
         value={filter}
@@ -333,7 +335,7 @@
 
   {#if !hasLoaded && loading && items.length === 0}
     {#if showSkeleton}
-      <div class="grid grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10">
+      <div class="grid grid-cols-2 gap-x-3 gap-y-4 min-[420px]:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10">
         {#each Array(16) as _, i (i)}
           <div>
             <div class="skeleton aspect-[2/3] w-full rounded-md"></div>
@@ -374,7 +376,7 @@
   {:else if layout === 'grid'}
     <div
       class={cn(
-        'grid grid-cols-3 gap-x-3 gap-y-4 transition-opacity duration-150 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10',
+        'grid grid-cols-2 gap-x-3 gap-y-4 transition-opacity duration-150 min-[420px]:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8 2xl:grid-cols-10',
         loading && 'opacity-60'
       )}
     >

@@ -247,7 +247,7 @@
 
 {#if loading && !hero}
   <div class="w-full pb-16">
-    <div class="relative h-[74vh] max-h-[820px] min-h-[480px] w-full overflow-hidden bg-card">
+    <div class="relative h-[56svh] max-h-[520px] min-h-[340px] w-full overflow-hidden bg-card sm:h-[62vh] sm:max-h-[680px] sm:min-h-[420px] lg:h-[74vh] lg:max-h-[820px] lg:min-h-[480px]">
       <div class="skeleton absolute inset-0"></div>
       <div class="absolute inset-0 bg-gradient-to-r from-background via-background/70 to-transparent"></div>
       <div class="absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-background via-background/40 to-transparent"></div>
@@ -301,7 +301,7 @@
   <div class="w-full pb-16">
     {#if heroEnabled && hero}
       <section
-        class="relative z-0 isolate h-[74vh] max-h-[820px] min-h-[480px] w-full overflow-hidden bg-card"
+        class="relative z-0 isolate h-[56svh] max-h-[520px] min-h-[340px] w-full overflow-hidden bg-card sm:h-[62vh] sm:max-h-[680px] sm:min-h-[420px] lg:h-[74vh] lg:max-h-[820px] lg:min-h-[480px]"
         style="contain: paint;"
         aria-label="Featured title"
         onmouseenter={() => (heroHovered = true)}
@@ -332,7 +332,7 @@
           style="background-image: linear-gradient(to right, var(--background) 0%, color-mix(in srgb, var(--background) 62%, transparent) 38%, transparent 72%), linear-gradient(to top, var(--background) 0%, color-mix(in srgb, var(--background) 45%, transparent) 34%, transparent 64%), linear-gradient(to bottom, rgba(0, 0, 0, 0.45) 0%, transparent 20%);"
         ></div>
 
-        <div class="relative z-10 flex h-full max-w-3xl flex-col justify-end px-5 pb-10 sm:px-8 sm:pb-12 lg:px-12">
+        <div class="relative z-10 flex h-full max-w-3xl flex-col justify-end px-4 pt-16 pb-10 sm:px-8 sm:pb-12 lg:px-12">
           {#key heroRaw.Id}
             <div class="animate-fade-in">
               <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
@@ -343,7 +343,7 @@
                 {/if}
               </div>
 
-              <h1 class="mt-3 line-clamp-2 font-display text-4xl leading-[0.92] text-primary [text-shadow:0_2px_14px_rgba(0,0,0,0.55)] sm:text-6xl lg:text-7xl">
+              <h1 class="mt-2.5 line-clamp-2 font-display text-3xl leading-[0.92] text-primary [text-shadow:0_2px_14px_rgba(0,0,0,0.55)] sm:mt-3 sm:text-5xl md:text-6xl lg:text-7xl">
                 {hero.Type === 'Episode' && hero.SeriesName ? hero.SeriesName : hero.Name}
               </h1>
 
@@ -407,7 +407,7 @@
         </div>
 
         {#if heroPool.length > 1}
-          <div class="absolute right-5 bottom-8 z-10 flex items-center gap-1.5 sm:right-8 sm:bottom-10 lg:right-12">
+          <div class="absolute right-4 bottom-3 z-10 flex items-center gap-1.5 sm:right-8 sm:bottom-10 lg:right-12">
             {#each heroPool as item, index (item.Id)}
               {@const active = index === heroIndex % heroPool.length}
               <button
@@ -427,8 +427,8 @@
 
     <div
       class={cn(
-        'relative z-10 space-y-8 bg-background px-5 sm:px-8 lg:px-12',
-        heroEnabled && hero ? 'pt-4 sm:pt-6' : 'pt-8 sm:pt-10'
+        'relative z-10 space-y-7 bg-background px-4 sm:space-y-8 sm:px-8 lg:px-12',
+        heroEnabled && hero ? 'pt-4 sm:pt-6' : 'pt-6 sm:pt-10'
       )}
     >
       {#if error}

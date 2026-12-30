@@ -70,7 +70,7 @@
         <Button
           variant="ghost"
           size="icon-sm"
-          class="size-7"
+          class="hidden size-7 sm:inline-flex"
           onclick={() => scrollBy(-1)}
           disabled={!canLeft}
           aria-label="Scroll left"
@@ -80,7 +80,7 @@
         <Button
           variant="ghost"
           size="icon-sm"
-          class="size-7"
+          class="hidden size-7 sm:inline-flex"
           onclick={() => scrollBy(1)}
           disabled={!canRight}
           aria-label="Scroll right"
@@ -93,7 +93,7 @@
 
   <div
     bind:this={scroller}
-    class="row-scroll -mx-2 flex gap-4 overflow-x-auto px-2 pt-1.5 pb-3"
+    class="row-scroll -mx-2 flex gap-3 overflow-x-auto overscroll-x-contain px-2 pt-1.5 pb-3 sm:gap-4"
     onscroll={scheduleUpdate}
   >
     {@render children()}

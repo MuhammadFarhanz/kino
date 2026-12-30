@@ -9,7 +9,7 @@
     notify
   } from './state.svelte.js';
   import { cacheClear } from './cache.js';
-  import { isMobile } from './tauri.js';
+  import { isMobile, useWebPlayer } from './tauri.js';
   import { hostOf } from './format.js';
   import { profileColorFor, profileIdOf, serverTypeLabel } from './session.js';
   import { clearProfileWatchHistory, getProfileStats, recentSearchesKey } from './profileData.js';
@@ -385,6 +385,7 @@
   );
 
   const row = 'flex items-center justify-between gap-4 px-4 py-3';
+  const rowStack = 'flex flex-col items-start gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4';
   const label = 'text-sm font-medium';
   const hint = 'mt-0.5 text-xs leading-relaxed text-muted-foreground';
   const kbd =
@@ -453,7 +454,7 @@
       {/each}
 
       <p class="mt-6 px-3 text-[10px] leading-relaxed text-muted-foreground/60">
-        Kino · libmpv · Direct play
+        {useWebPlayer ? 'Kino · Touch Cinema Player' : 'Kino · libmpv · Direct play'}
       </p>
     </div>
 
@@ -498,13 +499,13 @@
           />
         </div>
 
-        <div class={row}>
+        <div class={rowStack}>
           <div>
             <p class={label}>Skip Intro</p>
             <p class={hint}>Show a Skip Intro button, skip automatically, or hide it.</p>
           </div>
           <Select
-            class="w-40"
+            class="w-full sm:w-40"
             bind:value={ui.prefs.skipIntroMode}
             onValueChange={onPrefChange}
             options={[
@@ -516,13 +517,13 @@
           />
         </div>
 
-        <div class={row}>
+        <div class={rowStack}>
           <div>
             <p class={label}>Skip Recap</p>
             <p class={hint}>Show a Skip Recap button, skip automatically, or hide it.</p>
           </div>
           <Select
-            class="w-40"
+            class="w-full sm:w-40"
             bind:value={ui.prefs.skipRecapMode}
             onValueChange={onPrefChange}
             options={[
@@ -536,7 +537,7 @@
 
         {#if isJellyfin}
           <div class="px-4 py-3.5">
-            <div class="flex items-center justify-between gap-6">
+            <div class="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
               <div class="min-w-0">
                 <p class={label}>Intro Skipper (Jellyfin)</p>
                 <p class={hint}>
@@ -651,13 +652,13 @@
     <section>
       <h3 class="label-silk mb-2.5 text-muted-foreground">Subtitles</h3>
       <div class="divide-y rounded-lg border bg-card">
-        <div class={row}>
+        <div class={rowStack}>
           <div>
             <p class={label}>Size</p>
             <p class={hint}>How large subtitle text is drawn in the player.</p>
           </div>
           <Select
-            class="w-36"
+            class="w-full sm:w-36"
             bind:value={ui.prefs.subSize}
             onValueChange={onPrefChange}
             options={[
@@ -669,13 +670,13 @@
             aria-label="Subtitle size"
           />
         </div>
-        <div class={row}>
+        <div class={rowStack}>
           <div>
             <p class={label}>Position</p>
             <p class={hint}>Where subtitles sit vertically on the video.</p>
           </div>
           <Select
-            class="w-36"
+            class="w-full sm:w-36"
             bind:value={ui.prefs.subPosition}
             onValueChange={onPrefChange}
             options={[
@@ -686,13 +687,13 @@
             aria-label="Subtitle position"
           />
         </div>
-        <div class={row}>
+        <div class={rowStack}>
           <div>
             <p class={label}>Background</p>
             <p class={hint}>Style behind subtitle text for readability.</p>
           </div>
           <Select
-            class="w-36"
+            class="w-full sm:w-36"
             bind:value={ui.prefs.subBackground}
             onValueChange={onPrefChange}
             options={[
@@ -703,26 +704,26 @@
             aria-label="Subtitle background"
           />
         </div>
-        <div class={row}>
+        <div class={rowStack}>
           <div>
             <p class={label}>Preferred audio language</p>
             <p class={hint}>Pick matching audio tracks automatically when a file has more than one.</p>
           </div>
           <Select
-            class="w-36"
+            class="w-full sm:w-36"
             bind:value={ui.prefs.preferredAudioLang}
             onValueChange={onPrefChange}
             options={LANG_OPTIONS}
             aria-label="Preferred audio language"
           />
         </div>
-        <div class={row}>
+        <div class={rowStack}>
           <div>
             <p class={label}>Preferred subtitle language</p>
             <p class={hint}>Turn subtitles on automatically when a matching track exists.</p>
           </div>
           <Select
-            class="w-36"
+            class="w-full sm:w-36"
             bind:value={ui.prefs.preferredSubtitleLang}
             onValueChange={onPrefChange}
             options={LANG_OPTIONS}
@@ -1038,7 +1039,7 @@
     <section>
       <h3 class="label-silk mb-2.5 text-muted-foreground">Data</h3>
       <div class="divide-y rounded-lg border bg-card">
-        <div class={row}>
+        <div class={rowStack}>
           <div>
             <p class={label}>Local library cache</p>
             <p class={hint}>
@@ -1050,7 +1051,7 @@
             {clearing ? 'Clearing…' : 'Clear cache'}
           </Button>
         </div>
-        <div class={row}>
+        <div class={rowStack}>
           <div>
             <p class={label}>Recent searches</p>
             <p class={hint}>Forget the search suggestions shown on the search page.</p>
@@ -1060,20 +1061,22 @@
       </div>
     </section>
 
-    <!-- Shortcuts -->
-    <section>
-      <h3 class="label-silk mb-2.5 text-muted-foreground">Keyboard shortcuts</h3>
-      <div class="rounded-lg border bg-card px-4 py-3">
-        <div class="grid gap-x-8 gap-y-2.5 sm:grid-cols-2">
-          {#each shortcuts as [keys, description] (keys)}
-            <div class="flex items-center justify-between gap-3 text-xs">
-              <span class="text-muted-foreground">{description}</span>
-              <kbd class={kbd}>{keys}</kbd>
-            </div>
-          {/each}
+    {#if !isMobile}
+      <!-- Shortcuts -->
+      <section>
+        <h3 class="label-silk mb-2.5 text-muted-foreground">Keyboard shortcuts</h3>
+        <div class="rounded-lg border bg-card px-4 py-3">
+          <div class="grid gap-x-8 gap-y-2.5 sm:grid-cols-2">
+            {#each shortcuts as [keys, description] (keys)}
+              <div class="flex items-center justify-between gap-3 text-xs">
+                <span class="text-muted-foreground">{description}</span>
+                <kbd class={kbd}>{keys}</kbd>
+              </div>
+            {/each}
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+    {/if}
       {/if}
     </div>
   </div>
