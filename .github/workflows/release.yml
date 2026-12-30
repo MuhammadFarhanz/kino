@@ -594,30 +594,46 @@ jobs:
             --jq '.body' 2>/dev/null || true)
 
           cat <<'EOF' > release-notes.md
-          ## Android Downloads
+          ## Install
 
-          - **Android (ARM64, Android 7.0+):** Download `Kino_*_android-arm64.apk` and install it on your device.
+          ### Windows
 
-          ## Windows Downloads
+          ```powershell
+          powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MuhammadFarhanz/kino/main/scripts/install.ps1 | iex"
+          ```
 
-          - **Windows x64 (`x86_64`, bundles `libmpv` + codecs):** Download `Kino_*_x64-setup.exe` (NSIS installer), `Kino_*_x64_en-US.msi` (MSI installer), or `Kino_*_x64-portable.zip`.
-          - **Windows ARM64 (`aarch64`, bundles `libmpv` + codecs):** Download `Kino_*_arm64-setup.exe` (NSIS installer) or `Kino_*_arm64-portable.zip`.
+          Or download `Kino_*_x64-setup.exe` (Intel/AMD), `Kino_*_arm64-setup.exe` (ARM), `Kino_*_x64_en-US.msi`, or a portable ZIP.
 
-          ## macOS Downloads
+          ### macOS
 
-          - **Apple Silicon (`M1`–`M4`, bundles `libmpv` + codecs):** Download `Kino_*_aarch64.dmg`, open it, and drag **Kino** into Applications.
-          - **Intel (`x86_64`, bundles `libmpv` + codecs):** Download `Kino_*_x86_64.dmg`, open it, and drag **Kino** into Applications.
+          ```sh
+          brew install --cask MuhammadFarhanz/kino/kino
+          ```
 
-          ## Linux Downloads
+          Or download `Kino_*_aarch64.dmg` (Apple Silicon) or `Kino_*_x86_64.dmg` (Intel).
 
-          - **All Distros (Recommended — bundles `libmpv` + codecs):** Download `Kino-*-x86_64.flatpak` and install with:
-            ```sh
-            flatpak install --user ./Kino-*-x86_64.flatpak
-            ```
-          - **Ubuntu / Debian / Mint / Pop!_OS:** Download `*.deb` and install with `sudo apt install ./kino_*.deb`
-          - **Fedora / openSUSE / RHEL:** Download `*.rpm` and install with `sudo dnf install ./kino-*.rpm` (or `sudo zypper install ./kino-*.rpm`)
-          - **Portable (Any Distro — bundles `libmpv`):** Download `*.AppImage`, `chmod +x`, and run
-          - **Arch Linux:** Use [`packaging/arch/PKGBUILD`](https://github.com/MuhammadFarhanz/kino/blob/main/packaging/arch/PKGBUILD) or download the `.tar.gz` archive
+          ### Linux
+
+          ```sh
+          curl -fsSL https://raw.githubusercontent.com/MuhammadFarhanz/kino/main/scripts/install.sh | sh
+          ```
+
+          Or download the `.flatpak`, `.deb`, `.rpm`, `.AppImage`, or `.tar.gz` manually.
+
+          ### Android
+
+          Download `Kino_*_android-arm64.apk` and install it on your device (Android 7.0+).
+
+          ## Verify downloads
+
+          Download `SHA256SUMS.txt` from the release assets and verify your file:
+
+          ```sh
+          sha256sum -c SHA256SUMS.txt      # Linux
+          shasum -a 256 -c SHA256SUMS.txt  # macOS
+          ```
+
+          On Windows, use `Get-FileHash <file> -Algorithm SHA256` or `certutil -hashfile <file> SHA256`.
           EOF
           sed -i 's/^          //' release-notes.md
 
