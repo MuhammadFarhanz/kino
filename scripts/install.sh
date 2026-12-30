@@ -145,13 +145,6 @@ install_linux() {
 }
 
 install_macos() {
-  if command -v brew >/dev/null 2>&1; then
-    say "Installing Kino with Homebrew..."
-    brew install --cask "MuhammadFarhanz/kino/kino"
-    say "Done. Open Kino from Applications."
-    return 0
-  fi
-
   case "$(uname -m)" in
     arm64) dmg_arch="aarch64" ;;
     x86_64) dmg_arch="x86_64" ;;

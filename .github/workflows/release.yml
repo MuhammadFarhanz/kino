@@ -604,21 +604,15 @@ jobs:
 
           Or download `Kino_*_x64-setup.exe` (Intel/AMD), `Kino_*_arm64-setup.exe` (ARM), `Kino_*_x64_en-US.msi`, or a portable ZIP.
 
-          ### macOS
-
-          ```sh
-          brew install --cask MuhammadFarhanz/kino/kino
-          ```
-
-          Or download `Kino_*_aarch64.dmg` (Apple Silicon) or `Kino_*_x86_64.dmg` (Intel).
-
-          ### Linux
+          ### macOS and Linux
 
           ```sh
           curl -fsSL https://raw.githubusercontent.com/MuhammadFarhanz/kino/main/scripts/install.sh | sh
           ```
 
-          Or download the `.flatpak`, `.deb`, `.rpm`, `.AppImage`, or `.tar.gz` manually.
+          On macOS the installer puts Kino in Applications from the DMG. On Linux it uses Flatpak, apt, dnf, zypper, or falls back to an AppImage.
+
+          Or download the `.dmg`, `.flatpak`, `.deb`, `.rpm`, `.AppImage`, or `.tar.gz` manually.
 
           ### Android
 

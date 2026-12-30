@@ -27,25 +27,17 @@ Or download the installer from [Releases](https://github.com/MuhammadFarhanz/kin
 
 Windows builds are not code-signed yet, so SmartScreen may ask you to confirm.
 
-### macOS
-
-```sh
-brew install --cask MuhammadFarhanz/kino/kino
-```
-
-Or download the Apple Silicon or Intel DMG from [Releases](https://github.com/MuhammadFarhanz/kino/releases/latest).
-
-macOS builds are not notarized yet. If Gatekeeper blocks the app, right-click it and choose **Open**.
-
-### Linux
+### macOS and Linux
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/MuhammadFarhanz/kino/main/scripts/install.sh | sh
 ```
 
-The installer uses Flatpak if it's available, otherwise installs with apt, dnf, or zypper, and falls back to a user AppImage.
+On macOS this installs the DMG into Applications. On Linux it uses Flatpak if available, otherwise apt, dnf, or zypper, or falls back to a user AppImage.
 
-Prefer a manual file? All packages are on [Releases](https://github.com/MuhammadFarhanz/kino/releases/latest): `.flatpak`, `.deb`, `.rpm`, `.AppImage`, and `.tar.gz`.
+Prefer a manual file? Everything is on [Releases](https://github.com/MuhammadFarhanz/kino/releases/latest): `.dmg`, `.flatpak`, `.deb`, `.rpm`, `.AppImage`, and `.tar.gz`.
+
+macOS builds are not notarized yet. If Gatekeeper blocks the app, right-click it and choose **Open**.
 
 ### Android
 
