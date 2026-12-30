@@ -35,6 +35,8 @@ describe('configure-android', () => {
     const patched = patchAndroidManifest(SAMPLE_MANIFEST);
     assert.match(patched, /android\.permission\.INTERNET/);
     assert.match(patched, /android\.permission\.ACCESS_NETWORK_STATE/);
+    assert.match(patched, /android\.permission\.REQUEST_INSTALL_PACKAGES/);
+    assert.match(patched, /android:name="\.InstallResultReceiver"/);
     assert.match(patched, /android:usesCleartextTraffic="true"/);
     assert.match(patched, /android:networkSecurityConfig="@xml\/network_security_config"/);
     assert.match(patched, /android:resizeableActivity="true"/);
@@ -57,6 +59,9 @@ describe('configure-android', () => {
     assert.match(patched, /FLAG_KEEP_SCREEN_ON/);
     assert.match(patched, /AudioManager\.STREAM_MUSIC/);
     assert.match(patched, /mediaPlaybackRequiresUserGesture = false/);
+    assert.match(patched, /fun installApk\(path: String\): String/);
+    assert.match(patched, /PackageInstaller\.SessionParams/);
+    assert.match(patched, /ACTION_MANAGE_UNKNOWN_APP_SOURCES/);
 
     // Idempotent on second run.
     assert.equal(patchMainActivity(patched), patched);
@@ -71,14 +76,21 @@ describe('configure-android', () => {
       fs.writeFileSync(path.join(mainDir, 'AndroidManifest.xml'), SAMPLE_MANIFEST, 'utf8');
       fs.writeFileSync(path.join(javaDir, 'MainActivity.kt'), SAMPLE_MAIN_ACTIVITY, 'utf8');
 
-      const { manifestPath, netSecPath, mainActivityPath } = configureAndroidProject(tmp);
+      const { manifestPath, netSecPath, mainActivityPath, receiverPath } =
+        configureAndroidProject(tmp);
       assert.equal(fs.readFileSync(netSecPath, 'utf8'), NETWORK_SECURITY_CONFIG_XML);
       const manifest = fs.readFileSync(manifestPath, 'utf8');
       assert.match(manifest, /android:usesCleartextTraffic="true"/);
       assert.match(manifest, /android:networkSecurityConfig="@xml\/network_security_config"/);
+      assert.match(manifest, /android\.permission\.REQUEST_INSTALL_PACKAGES/);
+      assert.match(manifest, /android:name="\.InstallResultReceiver"/);
       assert.ok(mainActivityPath);
       const activity = fs.readFileSync(mainActivityPath, 'utf8');
       assert.match(activity, /KinoAndroidBridge/);
+      assert.ok(receiverPath);
+      const receiver = fs.readFileSync(receiverPath, 'utf8');
+      assert.match(receiver, /class InstallResultReceiver : BroadcastReceiver\(\)/);
+      assert.match(receiver, /PackageInstaller\.STATUS_PENDING_USER_ACTION/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

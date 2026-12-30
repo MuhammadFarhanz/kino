@@ -27,6 +27,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "category": "Video",
     "shortDescription": "A fast, cinema-style desktop client for Jellyfin",
     "longDescription": "Kino is a fast, cinema-style desktop client for Jellyfin built with Tauri, Svelte, and embedded libmpv for direct play and hardware decoding.",
@@ -68,6 +69,18 @@
     },
     "android": {
       "minSdkVersion": 24
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc5NUY0RkUyNzYzNzU3QjMKUldTelZ6ZDI0azlmZWVYM0RBU3VFVzRKNnBjTUQ3bXp6RGIxUlpUU0tBZ0xUTHlHZUszaDA3Z0oK",
+      "requireSignedVersion": true,
+      "endpoints": [
+        "https://github.com/MuhammadFarhanz/kino/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

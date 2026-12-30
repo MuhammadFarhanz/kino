@@ -9,7 +9,13 @@
     notify
   } from './state.svelte.js';
   import { cacheClear } from './cache.js';
-  import { isMobile, useWebPlayer } from './tauri.js';
+  import {
+    updates,
+    checkForUpdates,
+    installUpdate,
+    restartApp
+  } from './updates.svelte.js';
+  import { isAndroid, isMobile, useWebPlayer } from './tauri.js';
   import { hostOf } from './format.js';
   import { profileColorFor, profileIdOf, serverTypeLabel } from './session.js';
   import { clearProfileWatchHistory, getProfileStats, recentSearchesKey } from './profileData.js';
@@ -1035,6 +1041,62 @@
     </section>
 
       {:else if activeTab === 'system'}
+    <!-- Updates -->
+    <section>
+      <h3 class="label-silk mb-2.5 text-muted-foreground">Updates</h3>
+      <div class="divide-y rounded-lg border bg-card">
+        <div class={rowStack}>
+          <div>
+            <p class={label}>
+              {updates.currentVersion ? `Kino v${updates.currentVersion}` : 'Kino'}
+            </p>
+            <p class={hint}>
+              {#if updates.status === 'checking'}
+                Checking for updates…
+              {:else if updates.status === 'available'}
+                Version {updates.version} is available.
+              {:else if updates.status === 'downloading'}
+                Downloading version {updates.version}…
+                {updates.progress != null ? `${updates.progress}%` : ''}
+              {:else if updates.status === 'installing'}
+                Installing version {updates.version}…
+              {:else if updates.status === 'ready'}
+                {updates.version} is ready.
+                {isAndroid ? 'Tap Install to confirm.' : 'Restart Kino to finish.'}
+              {:else if updates.status === 'up-to-date'}
+                Kino is up to date.
+              {:else if updates.status === 'unsupported'}
+                Automatic updates aren’t available for this build. Download new releases from GitHub.
+              {:else if updates.status === 'error'}
+                Could not check: {updates.error}
+              {:else}
+                Kino checks for updates automatically on startup.
+              {/if}
+            </p>
+          </div>
+          <div class="flex shrink-0 items-center gap-2">
+            {#if updates.status === 'available'}
+              <Button size="sm" onclick={installUpdate}>Update now</Button>
+            {:else if updates.status === 'ready'}
+              {#if isAndroid}
+                <Button size="sm" onclick={installUpdate}>Install update</Button>
+              {:else}
+                <Button size="sm" onclick={restartApp}>Restart to update</Button>
+              {/if}
+            {:else if updates.status === 'checking' || updates.status === 'downloading' || updates.status === 'installing'}
+              <Button size="sm" variant="outline" disabled>
+                {updates.status === 'checking' ? 'Checking…' : `${updates.progress ?? 0}%`}
+              </Button>
+            {:else}
+              <Button size="sm" variant="outline" onclick={() => checkForUpdates()}>
+                Check for updates
+              </Button>
+            {/if}
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Cache -->
     <section>
       <h3 class="label-silk mb-2.5 text-muted-foreground">Data</h3>

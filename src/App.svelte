@@ -1,4 +1,5 @@
 <script>
+  import { onMount } from 'svelte';
   import Login from './lib/Login.svelte';
   import ProfilePicker from './lib/ProfilePicker.svelte';
   import Shell from './lib/Shell.svelte';
@@ -30,6 +31,12 @@
   import { player, stopPlayback } from './lib/playback.svelte.js';
   import { stopSocket } from './lib/socket.js';
   import { DEFAULT_THEME } from './lib/themes.js';
+  import UpdateBanner from './lib/UpdateBanner.svelte';
+  import { initUpdates } from './lib/updates.svelte.js';
+
+  onMount(() => {
+    initUpdates();
+  });
 
   let profiles = $state(loadProfiles());
   let session = $state(loadSession());
@@ -180,6 +187,8 @@
 {:else}
   <PlayerHud inline={true} />
 {/if}
+
+<UpdateBanner />
 
 <!-- Toasts -->
 <div

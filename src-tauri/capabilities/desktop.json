@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-updater",
+  "description": "Allow the desktop app to check for updates and restart after installing one",
+  "platforms": ["linux", "macOS", "windows"],
+  "windows": ["main", "hud"],
+  "permissions": ["updater:default", "process:allow-restart"]
+}

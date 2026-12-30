@@ -6,6 +6,7 @@
 ))]
 mod db;
 mod http_proxy;
+mod update;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod dynlib;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -30,6 +31,7 @@ mod waygl;
 mod waygl;
 
 use tauri::{AppHandle, Emitter, Manager};
+use update::{android_update_check, android_update_download, get_app_version};
 
 /// Return the current OS identifier ("linux", "macos", "windows", "android", etc.).
 #[tauri::command]
@@ -528,7 +530,13 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     configure_linux_env();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+
+    builder
         .setup(|app| {
             // Keep library answers on disk so the next start is fast.
             #[cfg(any(
@@ -577,6 +585,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_platform,
+            get_app_version,
+            android_update_check,
+            android_update_download,
             http_request,
             play,
             stop_playback,

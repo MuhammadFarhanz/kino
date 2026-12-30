@@ -21,8 +21,10 @@ Grab the file for your device from [Releases](https://github.com/MuhammadFarhanz
 
 - **Windows:** `Kino_*_x64-setup.exe` (or `arm64` for ARM)
 - **macOS:** `Kino_*_aarch64.dmg` (Apple Silicon) or `Kino_*_x86_64.dmg` (Intel)
-- **Linux:** `.flatpak`, `.deb`, `.rpm`, or `.AppImage`
+- **Linux:** `.AppImage`, `.deb`, `.rpm`, or `.flatpak`
 - **Android:** `Kino_*_android-arm64.apk`
+
+Kino updates itself automatically in place on Windows, macOS, Linux (AppImage, deb, rpm), and Android. On Android, just confirm the system install prompt. Flatpak builds update manually. Installs from v1.1.0 or older need a one-time manual update (uninstall the old Android APK first).
 
 Prefer one command?
 

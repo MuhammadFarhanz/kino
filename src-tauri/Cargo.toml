@@ -3,7 +3,7 @@ name = "kino"
 version = "1.1.0"
 description = "Kino — a cinema-style Jellyfin desktop & mobile client"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.94"
 
 [lib]
 name = "kino_lib"
@@ -19,7 +19,15 @@ cc = "1"
 tauri = { version = "2", features = ["macos-private-api"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "json", "stream"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+semver = "1"
+sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

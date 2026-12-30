@@ -182,6 +182,8 @@ jobs:
       - name: Build Tauri Linux bundles (.deb, .rpm, .AppImage)
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build -- --bundles deb,rpm,appimage
 
       - name: Bundle libmpv into AppImage
@@ -206,6 +208,23 @@ jobs:
             "$PLUGIN_APPIMAGE" --appdir "$APPDIR"
           ls -lh src-tauri/target/release/bundle/appimage/*.AppImage
 
+      - name: Sign Linux updater artifacts
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.prepare.outputs.version }}"
+          APPIMAGE="src-tauri/target/release/bundle/appimage/Kino_${VERSION}_amd64.AppImage"
+          DEB=$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n 1)
+          RPM=$(find src-tauri/target/release/bundle/rpm -maxdepth 1 -name '*.rpm' | head -n 1)
+          for artifact in "$APPIMAGE" "$DEB" "$RPM"; do
+            test -f "$artifact"
+            npx tauri signer sign --app-version "$VERSION" "$artifact"
+            test -s "${artifact}.sig"
+          done
+          ls -lh "$APPIMAGE" "$DEB" "$RPM" "${APPIMAGE}.sig" "${DEB}.sig" "${RPM}.sig"
+
       - name: Package portable tarball (.tar.gz)
         run: |
           VERSION="${{ needs.prepare.outputs.version }}"
@@ -224,8 +243,11 @@ jobs:
         run: |
           mkdir -p release-native
           cp src-tauri/target/release/bundle/deb/*.deb release-native/
+          cp src-tauri/target/release/bundle/deb/*.deb.sig release-native/
           cp src-tauri/target/release/bundle/rpm/*.rpm release-native/
+          cp src-tauri/target/release/bundle/rpm/*.rpm.sig release-native/
           cp src-tauri/target/release/bundle/appimage/*.AppImage release-native/
+          cp src-tauri/target/release/bundle/appimage/*.AppImage.sig release-native/
           cp kino-*.tar.gz release-native/
           ls -lh release-native/
 
@@ -334,11 +356,17 @@ jobs:
         run: npm run test:rust
 
       - name: Build Tauri macOS app bundles (aarch64 + x86_64)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           npm run tauri build -- --bundles app --target aarch64-apple-darwin
           npm run tauri build -- --bundles app --target x86_64-apple-darwin
 
       - name: Bundle universal libmpv and package self-contained DMGs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           VERSION="${{ needs.prepare.outputs.version }}"
@@ -355,13 +383,21 @@ jobs:
             "${INTEL_APP}" \
             --libmpv /Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib \
             --dmg "Kino_${VERSION}_x86_64.dmg"
-          ls -lh "Kino_${VERSION}_aarch64.dmg" "Kino_${VERSION}_x86_64.dmg"
 
-      - name: Upload macOS DMGs to release
+          # Updater archives must include the bundled libmpv and ad-hoc signed app.
+          COPYFILE_DISABLE=1 tar -czf "Kino_${VERSION}_aarch64.app.tar.gz" -C "$(dirname "${ARM_APP}")" "$(basename "${ARM_APP}")"
+          COPYFILE_DISABLE=1 tar -czf "Kino_${VERSION}_x86_64.app.tar.gz" -C "$(dirname "${INTEL_APP}")" "$(basename "${INTEL_APP}")"
+          for archive in "Kino_${VERSION}_aarch64.app.tar.gz" "Kino_${VERSION}_x86_64.app.tar.gz"; do
+            npx tauri signer sign --app-version "$VERSION" "$archive"
+            test -s "${archive}.sig"
+          done
+          ls -lh "Kino_${VERSION}_aarch64.dmg" "Kino_${VERSION}_x86_64.dmg" "Kino_${VERSION}_"*.app.tar.gz*
+
+      - name: Upload macOS DMGs and updater archives to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
-        run: gh release upload "$TAG" Kino_*.dmg --clobber
+        run: gh release upload "$TAG" Kino_*.dmg Kino_*.app.tar.gz Kino_*.app.tar.gz.sig --clobber
 
   build-windows:
     name: Build Windows (${{ matrix.label }})
@@ -415,6 +451,9 @@ jobs:
         run: ./scripts/fetch-windows-libmpv.ps1 -Arch ${{ matrix.arch }} -OutDir src-tauri
 
       - name: Build Tauri Windows installers (${{ matrix.target }})
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build -- --bundles ${{ matrix.bundles }} --target ${{ matrix.target }} --config src-tauri/tauri.windows-bundle.conf.json
 
       - name: Package portable ZIP and collect bundles
@@ -440,6 +479,23 @@ jobs:
           Compress-Archive -Path "$stage/*" -DestinationPath "release-windows/${stage}.zip" -Force
 
           Get-ChildItem release-windows/
+
+      - name: Sign Windows updater artifacts
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $version = "${{ needs.prepare.outputs.version }}"
+          $artifacts = Get-ChildItem release-windows -File |
+            Where-Object { $_.Extension -in '.exe', '.msi' }
+          foreach ($artifact in $artifacts) {
+            & npx tauri signer sign --app-version $version $artifact.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Failed to sign $($artifact.Name)" }
+            if (-not (Test-Path "$($artifact.FullName).sig")) {
+              throw "Missing signature for $($artifact.Name)"
+            }
+          }
 
       - name: Upload Windows bundles to release
         shell: bash
@@ -518,20 +574,14 @@ jobs:
           ZIPALIGN="$BUILD_TOOLS/zipalign"
           APKSIGNER="$BUILD_TOOLS/apksigner"
 
-          if [ -n "${KEYSTORE_B64:-}" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > release.keystore
-            PASS="${KEYSTORE_PASS}"
-            ALIAS="${KEY_ALIAS}"
-            KPASS="${KEY_PASS:-$KEYSTORE_PASS}"
-          else
-            keytool -genkeypair -v -keystore release.keystore \
-              -alias kino -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass android -keypass android \
-              -dname "CN=Kino, O=Kino, C=US"
-            PASS="android"
-            ALIAS="kino"
-            KPASS="android"
+          if [ -z "${KEYSTORE_B64:-}" ] || [ -z "${KEYSTORE_PASS:-}" ] || [ -z "${KEY_ALIAS:-}" ]; then
+            echo "Android signing secrets are required so future APKs can update in place." >&2
+            exit 1
           fi
+          echo "$KEYSTORE_B64" | base64 -d > release.keystore
+          PASS="${KEYSTORE_PASS}"
+          ALIAS="${KEY_ALIAS}"
+          KPASS="${KEY_PASS:-$KEYSTORE_PASS}"
 
           "$ZIPALIGN" -f -p 4 "$APK_SRC" aligned.apk
           "$APKSIGNER" sign --ks release.keystore --ks-pass "pass:${PASS}" \
@@ -563,7 +613,11 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.ref }}
 
-      - name: Download release assets and generate SHA256SUMS.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Download release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -572,6 +626,16 @@ jobs:
           mkdir -p release-assets
           gh release download "$TAG" --dir release-assets --clobber || true
           rm -f release-assets/SHA256SUMS.txt
+
+      - name: Generate update manifests
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: node scripts/generate-update-manifest.mjs release-assets "$TAG"
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
           cd release-assets
           if [ -n "$(ls -A . 2>/dev/null)" ]; then
             sha256sum * > SHA256SUMS.txt
@@ -585,9 +649,11 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [ -f release-assets/SHA256SUMS.txt ]; then
-            gh release upload "$TAG" release-assets/SHA256SUMS.txt --clobber
-          fi
+          for manifest in release-assets/latest.json release-assets/android-latest.json release-assets/SHA256SUMS.txt; do
+            if [ -f "$manifest" ]; then
+              gh release upload "$TAG" "$manifest" --clobber
+            fi
+          done
 
           GENERATED_NOTES=$(gh api "repos/${REPO}/releases/generate-notes" \
             -f tag_name="$TAG" \
@@ -600,8 +666,12 @@ jobs:
 
           - **Windows:** `Kino_*_x64-setup.exe` (or `arm64` for ARM)
           - **macOS:** `Kino_*_aarch64.dmg` (Apple Silicon) or `Kino_*_x86_64.dmg` (Intel)
-          - **Linux:** `.flatpak`, `.deb`, `.rpm`, or `.AppImage`
+          - **Linux:** `.AppImage`, `.deb`, `.rpm`, or `.flatpak`
           - **Android:** `Kino_*_android-arm64.apk`
+
+          Future releases update automatically from inside Kino. On Android, confirm the system install prompt.
+
+          Installs from v1.1.0 or older need this update installed manually once. On Android, uninstall the old v1.1.0 APK first so the new signing key can be used.
 
           Prefer one command?
 

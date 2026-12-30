@@ -30,23 +30,32 @@ const REQUIRED_CONFIG_CHANGES =
 export function buildMainActivityKotlin(packageName = KINO_PACKAGE) {
   return `package ${packageName}
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageInstaller
 import android.content.res.Configuration
 import android.graphics.Color
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.File
 
 class MainActivity : TauriActivity() {
   @Volatile
   private var immersiveActive: Boolean = false
+  @Volatile
+  private var pendingApkPath: String? = null
 
   @Suppress("DEPRECATION")
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,6 +93,59 @@ class MainActivity : TauriActivity() {
     if (hasFocus && immersiveActive) {
       applyImmersive(true)
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    val pending = pendingApkPath
+    if (pending != null && canInstallPackages()) {
+      pendingApkPath = null
+      installApkInternal(pending)
+    }
+  }
+
+  private fun canInstallPackages(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
+
+  private fun installApkInternal(path: String) {
+    Thread {
+      try {
+        val apk = File(path)
+        if (!apk.isFile) throw IllegalStateException("Update file is missing")
+        val installer = packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        params.setSize(apk.length())
+        val sessionId = installer.createSession(params)
+        val session = installer.openSession(sessionId)
+        try {
+          val out = session.openWrite("kino-update.apk", 0, apk.length())
+          try {
+            apk.inputStream().use { input -> input.copyTo(out) }
+            session.fsync(out)
+          } finally {
+            out.close()
+          }
+          val intent = Intent(this, InstallResultReceiver::class.java)
+          intent.setPackage(packageName)
+          var flags = PendingIntent.FLAG_UPDATE_CURRENT
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            flags = flags or PendingIntent.FLAG_MUTABLE
+          }
+          val pendingIntent = PendingIntent.getBroadcast(this, sessionId, intent, flags)
+          session.commit(pendingIntent.intentSender)
+        } finally {
+          runCatching { session.close() }
+        }
+      } catch (e: Exception) {
+        runOnUiThread {
+          Toast.makeText(
+            this,
+            "Could not install update: " + (e.message ?: "unknown error"),
+            Toast.LENGTH_LONG
+          ).show()
+        }
+      }
+    }.start()
   }
 
   private fun applyImmersive(enabled: Boolean) {
@@ -195,6 +257,61 @@ class MainActivity : TauriActivity() {
     fun isTablet(): Boolean {
       return resources.configuration.smallestScreenWidthDp >= 600
     }
+
+    @JavascriptInterface
+    fun installApk(path: String): String {
+      val apk = File(path)
+      if (!apk.isFile) return "missing"
+      if (!canInstallPackages()) {
+        pendingApkPath = path
+        runOnUiThread {
+          Toast.makeText(this@MainActivity, "Allow installs from Kino to update", Toast.LENGTH_LONG).show()
+          val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:" + packageName)
+          )
+          startActivity(intent)
+        }
+        return "permission"
+      }
+      installApkInternal(path)
+      return "started"
+    }
+  }
+}
+`;
+}
+
+export function buildInstallResultReceiverKotlin(packageName = KINO_PACKAGE) {
+  return `package ${packageName}
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.os.Build
+import android.widget.Toast
+
+class InstallResultReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+    if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+      val confirm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+      } else {
+        @Suppress("DEPRECATION")
+        intent.getParcelableExtra(Intent.EXTRA_INTENT) as? Intent
+      }
+      if (confirm != null) {
+        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(confirm)
+      }
+      return
+    }
+    if (status != PackageInstaller.STATUS_SUCCESS) {
+      val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "Install failed"
+      Toast.makeText(context, "Kino update failed: " + message, Toast.LENGTH_LONG).show()
+    }
   }
 }
 `;
@@ -210,10 +327,11 @@ export function patchMainActivity(kotlinSource) {
 export function patchAndroidManifest(xml) {
   let out = String(xml ?? '');
 
-  // Ensure INTERNET and ACCESS_NETWORK_STATE permissions.
+  // Ensure network and in-app update permissions.
   for (const perm of [
     'android.permission.INTERNET',
-    'android.permission.ACCESS_NETWORK_STATE'
+    'android.permission.ACCESS_NETWORK_STATE',
+    'android.permission.REQUEST_INSTALL_PACKAGES'
   ]) {
     if (!out.includes(perm)) {
       out = out.replace(
@@ -268,6 +386,18 @@ export function patchAndroidManifest(xml) {
     return `<activity${updated}>`;
   });
 
+  // Receiver used by PackageInstaller to launch the system install confirmation
+  // and report install failures.
+  if (!out.includes('android:name=".InstallResultReceiver"')) {
+    out = out.replace(
+      /<\/application>/,
+      `        <receiver
+            android:name=".InstallResultReceiver"
+            android:exported="false" />
+    </application>`
+    );
+  }
+
   return out;
 }
 
@@ -310,15 +440,20 @@ export function configureAndroidProject(androidRoot) {
   }
 
   const mainActivityPath = findMainActivityPath(mainDir);
+  let receiverPath = null;
   if (mainActivityPath) {
     const before = fs.readFileSync(mainActivityPath, 'utf8');
     const after = patchMainActivity(before);
     if (after !== before) {
       fs.writeFileSync(mainActivityPath, after, 'utf8');
     }
+    const pkgMatch = after.match(/^\s*package\s+([A-Za-z0-9_.]+)/m);
+    const pkg = pkgMatch ? pkgMatch[1] : KINO_PACKAGE;
+    receiverPath = path.join(path.dirname(mainActivityPath), 'InstallResultReceiver.kt');
+    fs.writeFileSync(receiverPath, buildInstallResultReceiverKotlin(pkg), 'utf8');
   }
 
-  return { manifestPath, netSecPath, mainActivityPath };
+  return { manifestPath, netSecPath, mainActivityPath, receiverPath };
 }
 
 const isDirectRun =
@@ -335,7 +470,8 @@ if (isDirectRun) {
     'Configured Android project:',
     `  - ${res.manifestPath}`,
     `  - ${res.netSecPath}`,
-    ...(res.mainActivityPath ? [`  - ${res.mainActivityPath}`] : [])
+    ...(res.mainActivityPath ? [`  - ${res.mainActivityPath}`] : []),
+    ...(res.receiverPath ? [`  - ${res.receiverPath}`] : [])
   ];
   console.log(lines.join('\n'));
 }

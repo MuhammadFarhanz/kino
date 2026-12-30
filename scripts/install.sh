@@ -78,7 +78,14 @@ install_appimage() {
   appimage="$app_dir/kino.AppImage"
   download "${base_url}/Kino_${version}_amd64.AppImage" "$appimage"
   chmod +x "$appimage"
-  ln -sf "$appimage" "$bin_dir/kino"
+  # Launch the AppImage directly so in-place updates write to the real file.
+  rm -f "$bin_dir/kino"
+  escaped_appimage=$(printf '%s' "$appimage" | sed "s/'/'\\\\''/g")
+  {
+    printf '%s\n' '#!/bin/sh'
+    printf 'exec %s "$@"\n' "'${escaped_appimage}'"
+  } > "$bin_dir/kino"
+  chmod +x "$bin_dir/kino"
 
   tarball="${tmp_dir}/kino.tar.gz"
   download "${base_url}/kino-${version}-linux-x86_64.tar.gz" "$tarball"
@@ -101,25 +108,17 @@ install_appimage() {
   say "If the AppImage does not start, install FUSE (libfuse2) for your distro."
 }
 
-install_linux() {
-  arch=$(uname -m)
-  if [ "$arch" != "x86_64" ]; then
-    fail "Linux builds are x86_64 only (found ${arch})"
-  fi
+install_linux_flatpak() {
+  say "Installing Kino with Flatpak..."
+  flatpak_file="${tmp_dir}/kino.flatpak"
+  download "${base_url}/Kino-${version}-x86_64.flatpak" "$flatpak_file"
+  flatpak remote-add --user --if-not-exists flathub \
+    https://flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
+  flatpak install --user -y --reinstall "$flatpak_file"
+  say "Done. Run: flatpak run dev.freebuff.kino"
+}
 
-  if command -v flatpak >/dev/null 2>&1; then
-    say "Installing Kino with Flatpak..."
-    flatpak_file="${tmp_dir}/kino.flatpak"
-    download "${base_url}/Kino-${version}-x86_64.flatpak" "$flatpak_file"
-    flatpak remote-add --user --if-not-exists flathub \
-      https://flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
-    if flatpak install --user -y --reinstall "$flatpak_file"; then
-      say "Done. Run: flatpak run dev.freebuff.kino"
-      return 0
-    fi
-    say "Flatpak install failed, falling back to a user AppImage..."
-  fi
-
+install_linux_package() {
   if command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1; then
     say "Installing Kino with apt..."
     deb_file="${tmp_dir}/kino.deb"
@@ -140,8 +139,26 @@ install_linux() {
     run_root zypper --non-interactive install "$rpm_file"
     say "Done. Run: kino"
   else
-    install_appimage
+    fail "no supported package manager found; use KINO_LINUX_FORMAT=appimage"
   fi
+}
+
+install_linux() {
+  arch=$(uname -m)
+  if [ "$arch" != "x86_64" ]; then
+    fail "Linux builds are x86_64 only (found ${arch})"
+  fi
+
+  # AppImage updates itself in place without needing root.
+  case "${KINO_LINUX_FORMAT:-appimage}" in
+    appimage) install_appimage ;;
+    flatpak)
+      command -v flatpak >/dev/null 2>&1 || fail "flatpak is not installed"
+      install_linux_flatpak
+      ;;
+    package) install_linux_package ;;
+    *) fail "unknown KINO_LINUX_FORMAT (use appimage, flatpak, or package)" ;;
+  esac
 }
 
 install_macos() {
