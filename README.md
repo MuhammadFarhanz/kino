@@ -17,45 +17,26 @@ It works with **Jellyfin**, **Emby**, **Plex**, and **M3U playlists**.
 
 ## Install
 
-### Windows
+Grab the file for your device from [Releases](https://github.com/MuhammadFarhanz/kino/releases/latest):
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MuhammadFarhanz/kino/main/scripts/install.ps1 | iex"
-```
+- **Windows:** `Kino_*_x64-setup.exe` (or `arm64` for ARM)
+- **macOS:** `Kino_*_aarch64.dmg` (Apple Silicon) or `Kino_*_x86_64.dmg` (Intel)
+- **Linux:** `.flatpak`, `.deb`, `.rpm`, or `.AppImage`
+- **Android:** `Kino_*_android-arm64.apk`
 
-Or download the installer from [Releases](https://github.com/MuhammadFarhanz/kino/releases/latest): `Kino_*_x64-setup.exe` for Intel/AMD, `Kino_*_arm64-setup.exe` for ARM, or a portable ZIP.
-
-Windows builds are not code-signed yet, so SmartScreen may ask you to confirm.
-
-### macOS and Linux
+Prefer one command?
 
 ```sh
+# macOS / Linux
 curl -fsSL https://raw.githubusercontent.com/MuhammadFarhanz/kino/main/scripts/install.sh | sh
 ```
 
-On macOS this installs the DMG into Applications. On Linux it uses Flatpak if available, otherwise apt, dnf, or zypper, or falls back to a user AppImage.
-
-Prefer a manual file? Everything is on [Releases](https://github.com/MuhammadFarhanz/kino/releases/latest): `.dmg`, `.flatpak`, `.deb`, `.rpm`, `.AppImage`, and `.tar.gz`.
-
-macOS builds are not notarized yet. If Gatekeeper blocks the app, right-click it and choose **Open**.
-
-### Android
-
-Download `Kino_*_android-arm64.apk` from [Releases](https://github.com/MuhammadFarhanz/kino/releases/latest) and install it on your device (Android 7.0+).
-
-## Verify downloads
-
-Every release includes `SHA256SUMS.txt`. After downloading a file:
-
-```sh
-# Linux
-sha256sum -c SHA256SUMS.txt
-
-# macOS
-shasum -a 256 -c SHA256SUMS.txt
+```powershell
+# Windows
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MuhammadFarhanz/kino/main/scripts/install.ps1 | iex"
 ```
 
-On Windows, compare the file hash using `Get-FileHash <file> -Algorithm SHA256` or `certutil -hashfile <file> SHA256`.
+Checksums are in `SHA256SUMS.txt` on the release page. Builds aren’t signed yet, so Windows or macOS may show a warning.
 
 ## What you can do
 

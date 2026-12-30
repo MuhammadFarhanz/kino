@@ -596,38 +596,26 @@ jobs:
           cat <<'EOF' > release-notes.md
           ## Install
 
-          ### Windows
+          Download the file for your device from the assets below:
 
-          ```powershell
-          powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MuhammadFarhanz/kino/main/scripts/install.ps1 | iex"
-          ```
+          - **Windows:** `Kino_*_x64-setup.exe` (or `arm64` for ARM)
+          - **macOS:** `Kino_*_aarch64.dmg` (Apple Silicon) or `Kino_*_x86_64.dmg` (Intel)
+          - **Linux:** `.flatpak`, `.deb`, `.rpm`, or `.AppImage`
+          - **Android:** `Kino_*_android-arm64.apk`
 
-          Or download `Kino_*_x64-setup.exe` (Intel/AMD), `Kino_*_arm64-setup.exe` (ARM), `Kino_*_x64_en-US.msi`, or a portable ZIP.
-
-          ### macOS and Linux
+          Prefer one command?
 
           ```sh
+          # macOS / Linux
           curl -fsSL https://raw.githubusercontent.com/MuhammadFarhanz/kino/main/scripts/install.sh | sh
           ```
 
-          On macOS the installer puts Kino in Applications from the DMG. On Linux it uses Flatpak, apt, dnf, zypper, or falls back to an AppImage.
-
-          Or download the `.dmg`, `.flatpak`, `.deb`, `.rpm`, `.AppImage`, or `.tar.gz` manually.
-
-          ### Android
-
-          Download `Kino_*_android-arm64.apk` and install it on your device (Android 7.0+).
-
-          ## Verify downloads
-
-          Download `SHA256SUMS.txt` from the release assets and verify your file:
-
-          ```sh
-          sha256sum -c SHA256SUMS.txt      # Linux
-          shasum -a 256 -c SHA256SUMS.txt  # macOS
+          ```powershell
+          # Windows
+          powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MuhammadFarhanz/kino/main/scripts/install.ps1 | iex"
           ```
 
-          On Windows, use `Get-FileHash <file> -Algorithm SHA256` or `certutil -hashfile <file> SHA256`.
+          Checksums are in `SHA256SUMS.txt`. Builds aren’t signed yet, so Windows or macOS may show a warning.
           EOF
           sed -i 's/^          //' release-notes.md
 
