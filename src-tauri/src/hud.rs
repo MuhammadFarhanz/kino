@@ -120,6 +120,7 @@ pub struct TrackInfo {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HudMeta {
+    pub item_id: String,
     pub title: String,
     pub subtitle: String,
     pub playback_mode: String,
@@ -135,6 +136,7 @@ pub struct HudMeta {
 impl HudMeta {
     pub const fn empty() -> Self {
         Self {
+            item_id: String::new(),
             title: String::new(),
             subtitle: String::new(),
             playback_mode: String::new(),

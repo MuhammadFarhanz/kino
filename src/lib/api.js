@@ -12,7 +12,7 @@ import {
 } from './profileData.js';
 
 export const CLIENT_NAME = 'Kino';
-export const CLIENT_VERSION = '1.1.3';
+export const CLIENT_VERSION = '1.1.4';
 
 const CLIENT = { name: CLIENT_NAME, version: CLIENT_VERSION };
 

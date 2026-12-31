@@ -116,6 +116,7 @@ const DEFAULT_PREFS = {
   subtitleExcludeCommentary: false,
   subtitleIncludeKeywords: [],
   subtitleExcludeKeywords: [],
+  subtitleDelays: {},
   subtitlePlugins: [],
   homeSections: defaultHomeSections()
 };
@@ -127,6 +128,9 @@ function loadPrefsFromKey(key) {
     const raw = localStorage.getItem(key) ?? localStorage.getItem(PREFS_KEY);
     const merged = raw ? { ...DEFAULT_PREFS, ...JSON.parse(raw) } : { ...DEFAULT_PREFS };
     merged.homeSections = normalizeHomeSections(merged.homeSections);
+    if (!merged.subtitleDelays || typeof merged.subtitleDelays !== 'object' || Array.isArray(merged.subtitleDelays)) {
+      merged.subtitleDelays = {};
+    }
     return merged;
   } catch {
     return { ...DEFAULT_PREFS, homeSections: defaultHomeSections() };
@@ -230,6 +234,7 @@ if (typeof window !== 'undefined') {
       if (parsed?.subtitleExcludeCommentary !== undefined) ui.prefs.subtitleExcludeCommentary = parsed.subtitleExcludeCommentary;
       if (parsed?.subtitleIncludeKeywords !== undefined) ui.prefs.subtitleIncludeKeywords = parsed.subtitleIncludeKeywords;
       if (parsed?.subtitleExcludeKeywords !== undefined) ui.prefs.subtitleExcludeKeywords = parsed.subtitleExcludeKeywords;
+      if (parsed?.subtitleDelays && typeof parsed.subtitleDelays === 'object') ui.prefs.subtitleDelays = parsed.subtitleDelays;
       if (activePrefsKey !== PREFS_KEY) {
         localStorage.setItem(activePrefsKey, JSON.stringify(ui.prefs));
       }

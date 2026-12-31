@@ -1536,9 +1536,9 @@ pub struct StartOptions<'a> {
     pub subtitle_scale: Option<f64>,
     pub subtitle_position: Option<f64>,
     pub subtitle_background: Option<&'a str>,
+    pub subtitle_delay: f64,
     pub audio_lang: Option<&'a str>,
     pub subtitle_lang: Option<&'a str>,
-    #[allow(dead_code)]
     pub item_id: Option<&'a str>,
     #[allow(dead_code)]
     pub series_id: Option<&'a str>,
@@ -1563,6 +1563,7 @@ fn build_lua_meta(opts: &StartOptions<'_>) -> LuaMetaCache {
 
 fn build_hud_meta(opts: &StartOptions<'_>) -> hud::HudMeta {
     hud::HudMeta {
+        item_id: opts.item_id.unwrap_or("").to_string(),
         title: opts.title.to_string(),
         subtitle: opts.subtitle.unwrap_or("").to_string(),
         playback_mode: opts.playback_mode.unwrap_or("Direct Play").to_string(),
@@ -1656,6 +1657,7 @@ fn try_reuse_active(app: &AppHandle, api: &Api, opts: &StartOptions<'_>) -> Resu
     } else {
         let _ = set_property(api, handle, "start", "none");
     }
+    let _ = set_property(api, handle, "sub-delay", &format!("{:.2}", opts.subtitle_delay));
 
     apply_item_metadata(app, api, handle, opts, sync_lua);
 
@@ -1866,10 +1868,10 @@ fn start_with_backend(
 
             // Network resilience & high-bitrate 4K remux read-ahead buffer.
             set_option(api, handle, "cache", "yes")?;
-            set_option(api, handle, "cache-secs", "30")?;
-            set_option(api, handle, "demuxer-readahead-secs", "30")?;
-            set_option(api, handle, "demuxer-max-bytes", "512MiB")?;
-            set_option(api, handle, "demuxer-max-back-bytes", "128MiB")?;
+            set_option(api, handle, "cache-secs", "15")?;
+            set_option(api, handle, "demuxer-readahead-secs", "15")?;
+            set_option(api, handle, "demuxer-max-bytes", "256MiB")?;
+            set_option(api, handle, "demuxer-max-back-bytes", "32MiB")?;
             set_option(api, handle, "stream-buffer-size", "4MiB")?;
             let _ = set_option(api, handle, "cache-pause-initial", "yes");
             let _ = set_option(api, handle, "cache-pause-wait", "1.5");
@@ -1884,6 +1886,13 @@ fn start_with_backend(
             // Subtitles & external audio isolation.
             set_option(api, handle, "sub-auto", "no")?;
             set_option(api, handle, "audio-file-auto", "no")?;
+            // Force long ASS subtitle lines back inside the safe margins so
+            // they wrap instead of running off the edges of the video.
+            let _ = set_option(api, handle, "sub-ass-force-margins", "yes");
+            let _ = set_option(api, handle, "sub-margin-x", "45");
+            if opts.subtitle_delay.abs() > 0.0005 {
+                let _ = set_option(api, handle, "sub-delay", &format!("{:.2}", opts.subtitle_delay));
+            }
             let scale = opts.subtitle_scale.unwrap_or(0.6);
             if (scale - 1.0).abs() > 0.001 {
                 let _ = set_option(api, handle, "sub-scale", &format!("{scale:.2}"));
@@ -2039,6 +2048,7 @@ fn start_with_backend(
         initial_hud_state.fullscreen = initial_fullscreen;
         initial_hud_state.sub_scale = initial_sub_scale;
         initial_hud_state.sub_pos = initial_sub_pos;
+        initial_hud_state.sub_delay = opts.subtitle_delay;
         initial_hud_state.sid = "no".to_string();
         hud::publish_tracks(&app, Vec::new());
         hud::publish_state(&app, initial_hud_state.clone());

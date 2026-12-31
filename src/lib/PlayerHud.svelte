@@ -24,6 +24,7 @@
 
   let active = $state(false);
   let meta = $state({
+    itemId: '',
     title: '',
     subtitle: '',
     playbackMode: 'Direct Play',
@@ -102,7 +103,7 @@
 
   const subTracks = $derived(tracks.filter((t) => t.kind === 'sub'));
   const audioTracks = $derived(tracks.filter((t) => t.kind === 'audio'));
-  const currentItemKey = $derived(`${meta.title}|${meta.subtitle}`);
+  const currentItemKey = $derived(`${meta.itemId}|${meta.title}|${meta.subtitle}`);
 
   const filteredSubTracks = $derived(
     filterSubtitles(subTracks, subFilterPrefs, {
@@ -588,6 +589,13 @@
     const next = delta === 0 ? 0 : Math.round(((ps.subDelay || 0) + delta) * 10) / 10;
     ps.subDelay = next;
     setProp('sub-delay', next.toFixed(1));
+    if (meta.itemId) {
+      const delays = { ...(ui.prefs.subtitleDelays || {}) };
+      if (Math.abs(next) < 0.001) delete delays[meta.itemId];
+      else delays[meta.itemId] = next;
+      ui.prefs.subtitleDelays = delays;
+      savePrefs();
+    }
     showToast(`Subtitle delay ${next >= 0 ? '+' : ''}${next.toFixed(1)}s`);
   }
 
@@ -1731,9 +1739,14 @@
                       : 'text-foreground hover:bg-accent/70'}"
                   >
                     <div class="min-w-0 flex-1">
-                      <div class="truncate font-medium">{res.label || 'Subtitle'}</div>
+                      {#if idx === 0 && (res.matchScore || 0) >= 20}
+                        <span class="mb-0.5 inline-block rounded-sm bg-primary/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-primary">
+                          Best match
+                        </span>
+                      {/if}
+                      <div class="whitespace-normal break-words font-medium leading-snug">{res.label || 'Subtitle'}</div>
                       {#if res.meta}
-                        <div class="truncate font-mono text-[10px] text-muted-foreground">{res.meta}</div>
+                        <div class="mt-0.5 whitespace-normal break-words font-mono text-[10px] leading-snug text-muted-foreground">{res.meta}</div>
                       {/if}
                     </div>
                     {#if isAdded}

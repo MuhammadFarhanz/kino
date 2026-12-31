@@ -28,6 +28,7 @@ export const player = $state({
   embedded: false,
   standalone: false,
   item: null,
+  mediaName: '',
   backdrop: null,
   web: null
 });
@@ -228,6 +229,7 @@ export async function initPlayback(nextSession) {
     player.standalone = false;
     player.starting = false;
     player.item = null;
+    player.mediaName = '';
     player.backdrop = null;
     if (!current) return;
 
@@ -254,7 +256,9 @@ export async function initPlayback(nextSession) {
     try {
       if (!item) throw new Error('Nothing is playing.');
       const plugins = Array.isArray(ui.prefs.subtitlePlugins) ? ui.prefs.subtitlePlugins : [];
-      const found = await searchSubtitles(session, item, plugins);
+      const found = await searchSubtitles(session, item, plugins, {
+        mediaName: player.mediaName || ''
+      });
       if (found.results.length === 0) {
         throw new Error(found.errors?.[0] ?? 'No subtitles found.');
       }
@@ -333,6 +337,11 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
 
     const { queue: list, nextItem } = resolveNextInList(resolvedQueue, item);
     const nextMeta = nextEpisodeMeta(nextItem);
+    const rawMediaPath = String(playback.source?.Path || playback.source?.Name || item.Path || '');
+    const mediaName = rawMediaPath.split(/[\\/]/).pop() || '';
+    player.mediaName = mediaName;
+    const savedDelayValue = Number(ui.prefs.subtitleDelays?.[item.Id] ?? 0);
+    const subtitleDelay = Number.isFinite(savedDelayValue) ? savedDelayValue : 0;
 
     const localUserData = s.isLocalProfile ? localProfileUserData(profileIdOf(s), item.Id) : null;
     const savedTicks = s.isLocalProfile
@@ -369,6 +378,7 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
         subtitleScale: resolveSubScale(ui.prefs.subSize),
         subtitlePosition: resolveSubPos(ui.prefs.subPosition),
         subtitleBackground: ui.prefs.subBackground ?? 'shadow',
+        mediaName,
         audioLang: ui.prefs.preferredAudioLang || null,
         subtitleLang: ui.prefs.preferredSubtitleLang || null,
         itemId: item.Id,
@@ -398,6 +408,7 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
         subtitleScale: resolveSubScale(ui.prefs.subSize),
         subtitlePosition: resolveSubPos(ui.prefs.subPosition),
         subtitleBackground: ui.prefs.subBackground ?? 'shadow',
+        subtitleDelay,
         audioLang: ui.prefs.preferredAudioLang || null,
         subtitleLang: ui.prefs.preferredSubtitleLang || null,
         itemId: item.Id,
@@ -463,6 +474,7 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
     player.embedded = false;
     player.standalone = false;
     player.item = null;
+    player.mediaName = '';
     player.backdrop = null;
     player.web = null;
     notify(`Could not play: ${err?.message ?? err}`, 'error');
@@ -481,6 +493,7 @@ export async function stopPlayback() {
       player.embedded = false;
       player.standalone = false;
       player.item = null;
+      player.mediaName = '';
       player.backdrop = null;
       player.web = null;
     }
@@ -495,6 +508,7 @@ export async function stopPlayback() {
     player.embedded = false;
     player.standalone = false;
     player.item = null;
+    player.mediaName = '';
     player.backdrop = null;
   }
   try {
@@ -507,6 +521,7 @@ export async function stopPlayback() {
     player.embedded = false;
     player.standalone = false;
     player.item = null;
+    player.mediaName = '';
     player.backdrop = null;
   }
 }

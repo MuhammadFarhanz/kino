@@ -564,7 +564,9 @@
     if (force) subSearchResults = [];
     try {
       const plugins = Array.isArray(ui.prefs.subtitlePlugins) ? ui.prefs.subtitlePlugins : [];
-      const found = await searchSubtitles(s, item, plugins);
+      const found = await searchSubtitles(s, item, plugins, {
+        mediaName: cfg?.mediaName || ''
+      });
       if (subSearchItemId !== itemId) return;
       subSearchResults = found.results ?? [];
       subSearchLoaded = true;
@@ -2119,9 +2121,14 @@
                     : 'text-white/90 hover:bg-white/10'}"
                 >
                   <div class="min-w-0 flex-1">
-                    <div class="truncate font-medium">{res.title || res.label || res.lang || 'Subtitle'}</div>
+                    {#if idx === 0 && (res.matchScore || 0) >= 20}
+                      <span class="mb-0.5 inline-block rounded-sm bg-primary/20 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-primary">
+                        Best match
+                      </span>
+                    {/if}
+                    <div class="whitespace-normal break-words font-medium leading-snug">{res.title || res.label || res.lang || 'Subtitle'}</div>
                     {#if res.meta || res.provider || res.lang}
-                      <div class="truncate text-[10px] text-white/55">
+                      <div class="mt-0.5 whitespace-normal break-words text-[10px] leading-snug text-white/55">
                         {res.meta || [res.lang, res.provider].filter(Boolean).join(' · ')}
                       </div>
                     {/if}
@@ -2264,12 +2271,25 @@
 <style>
   .kino-web-player video::cue {
     font-size: var(--kino-sub-scale, 60%);
+    line-height: 1.35;
     background-color: var(--kino-sub-bg, rgba(0, 0, 0, 0.45));
     color: #ffffff;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    white-space: normal;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
   }
   .kino-web-player video::-webkit-media-text-track-container {
     transform: translateY(calc(-1 * var(--kino-sub-bottom, 15%)));
+    max-width: 92%;
+    margin-inline: auto;
+    white-space: normal;
+  }
+  .kino-web-player video::-webkit-media-text-track-display {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
   }
   @media (max-height: 430px) {
     .kino-hud-top {

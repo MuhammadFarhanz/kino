@@ -5,7 +5,9 @@ import {
   searchSubtitles,
   normalizeSubLang,
   detectSubFlags,
-  filterSubtitles
+  filterSubtitles,
+  scoreSubtitleMatch,
+  rankSubtitles
 } from '../src/lib/subtitles.js';
 
 const originalFetch = globalThis.fetch;
@@ -209,5 +211,54 @@ describe('advanced subtitle filtering (include / exclude)', () => {
       kwRes.visible.map((t) => t.id),
       [3]
     );
+  });
+});
+
+describe('subtitle release matching', () => {
+  const media = 'Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.H265-FLUX.mkv';
+
+  it('extracts release info and scores matching source, resolution, codec, and group highest', () => {
+    const results = [
+      { url: 'a', label: 'Dune Part Two 2024 1080p BluRay x264-OTHER' },
+      { url: 'b', label: 'Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.H265-FLUX' },
+      { url: 'c', label: 'Dune Part Two 2024 2160p WEB-DL H265-NUKE' },
+      { url: 'd', label: 'English Retail' }
+    ];
+    const ranked = rankSubtitles(results, media);
+    assert.equal(ranked[0].url, 'b');
+    assert.equal(ranked[0].matchScore, scoreSubtitleMatch(results[1], media));
+    assert.equal(ranked[ranked.length - 1].url, 'a');
+    assert.ok(ranked[0].matchScore > ranked[1].matchScore);
+    assert.ok(ranked[1].matchScore > 0);
+    assert.equal(ranked.find((r) => r.url === 'd').matchScore, 0);
+  });
+
+  it('does not mistake WEB-DL for a release group', () => {
+    const noGroup = 'Movie.2024.1080p.WEB-DL.DDP5.1.H264';
+    const withGroup = 'Movie.2024.1080p.WEB-DL.DDP5.1.H264-GROUP';
+    const otherGroup = 'Movie.2024.1080p.WEB-DL.DDP5.1.H264-OTHER';
+    assert.equal(scoreSubtitleMatch({ title: noGroup }, withGroup), 64);
+    assert.ok(scoreSubtitleMatch({ title: withGroup }, withGroup) > 64);
+    assert.ok(scoreSubtitleMatch({ title: otherGroup }, withGroup) < 64);
+  });
+
+  it('orders search results using the playing media filename', async () => {
+    globalThis.fetch = async () =>
+      jsonResponse({
+        subtitles: [
+          { url: 'https://cdn.example.com/wrong.srt', lang: 'eng', title: 'Movie 2024 1080p BluRay x264-OTHER' },
+          { url: 'https://cdn.example.com/good.srt', lang: 'eng', title: 'Movie.2024.2160p.WEB-DL.H265-FLUX' }
+        ]
+      });
+    const plugins = [
+      { name: 'SubA', baseUrl: 'https://a.example.com', types: ['movie'], idPrefixes: ['tt'], enabled: true }
+    ];
+    const movie = { Id: 'm1', Type: 'Movie', ProviderIds: { Imdb: '0133093' } };
+    const { results } = await searchSubtitles(session, movie, plugins, {
+      mediaName: 'Movie.2024.2160p.WEB-DL.DDP5.1.H265-FLUX.mkv'
+    });
+    assert.equal(results[0].url, 'https://cdn.example.com/good.srt');
+    assert.ok(results[0].matchScore > results[1].matchScore);
+    globalThis.fetch = originalFetch;
   });
 });

@@ -229,20 +229,142 @@ function normalizeEntries(data, plugin) {
     else if (lang) metaParts.push(lang.toUpperCase());
     if (plugin.name) metaParts.push(plugin.name);
 
+    const release = cleanLabel(entry.release ?? entry.filename ?? entry.file ?? '');
     out.push({
       url,
       lang,
       title: label,
       label,
       meta: metaParts.join(' · '),
-      provider: plugin.name
+      provider: plugin.name,
+      ...(release ? { release } : {})
     });
   }
   return out;
 }
 
+// ----- Release matching ----------------------------------------------------
+
+const SUB_SOURCE_PATTERNS = [
+  { key: 'remux', family: 'disc', re: /\b(?:remux|bdremux)\b/i },
+  { key: 'bluray', family: 'disc', re: /\b(?:blu-?ray|bdrip|brrip|bdmv)\b/i },
+  { key: 'webdl', family: 'web', re: /\bweb[- .]?dl\b/i },
+  { key: 'webrip', family: 'web', re: /\bweb[- .]?rip\b/i },
+  { key: 'hdtv', family: 'hdtv', re: /\bhdtv\b/i },
+  { key: 'dvdrip', family: 'dvd', re: /\bdvd(?:rip|scr)?\b/i }
+];
+
+const SUB_EDITION_PATTERNS = [
+  ['extended', /\bextended\b/i],
+  ['imax', /\bimax\b/i],
+  ['directors', /\bdirector'?s?\s*cut\b/i],
+  ['unrated', /\bunrated\b/i],
+  ['theatrical', /\btheatrical\b/i],
+  ['remastered', /\bremaster(?:ed)?\b/i]
+];
+
+const KNOWN_RELEASE_TOKENS = new Set([
+  'dl', 'rip', 'web', 'webdl', 'webrip', 'bluray', 'bdrip', 'brrip', 'remux',
+  'hdtv', 'dvd', 'dvdrip', 'x264', 'x265', 'h264', 'h265', 'hevc', 'avc', 'av1',
+  'aac', 'ac3', 'dts', 'ddp', 'dd', 'atmos', 'truehd', 'flac', '10bit', '8bit',
+  '2160p', '1080p', '720p', '576p', '480p', '4k', 'uhd', 'hdr', 'dv', 'proper',
+  'repack', 'internal', 'limited', 'sub', 'srt', 'ass', 'vtt', 'eng', 'en', 'ind',
+  'id', 'full', 'forced', 'sdh', 'hi'
+]);
+
+function extractReleaseGroup(text) {
+  const base = String(text ?? '')
+    .trim()
+    .replace(/\.(?:mkv|mp4|avi|m4v|mov|webm|ts|srt|ass|ssa|vtt|sub)$/i, '');
+  if (!base) return '';
+  const bracket = base.match(/[\[\(]([a-z0-9][a-z0-9._-]{1,23})[\]\)]\s*$/i);
+  if (bracket) {
+    const group = bracket[1].toLowerCase();
+    if (!KNOWN_RELEASE_TOKENS.has(group)) return group;
+  }
+  const trailing = base.match(/-([a-z0-9]{2,24})$/i);
+  if (trailing) {
+    const group = trailing[1].toLowerCase();
+    if (!KNOWN_RELEASE_TOKENS.has(group) && !/^\d+$/.test(group)) return group;
+  }
+  return '';
+}
+
+function extractReleaseInfo(text) {
+  const raw = String(text ?? '');
+  const source = SUB_SOURCE_PATTERNS.find((entry) => entry.re.test(raw));
+  const resMatch = raw.match(/\b(2160p|4k|uhd|1080p|720p|576p|480p)\b/i);
+  let resolution = 0;
+  if (resMatch) {
+    const token = resMatch[1].toLowerCase();
+    resolution = token === '4k' || token === 'uhd' ? 2160 : parseInt(token, 10);
+  }
+  let codec = '';
+  if (/\b(?:x265|h\.?265|hevc)\b/i.test(raw)) codec = 'hevc';
+  else if (/\b(?:x264|h\.?264|avc)\b/i.test(raw)) codec = 'h264';
+  else if (/\bav1\b/i.test(raw)) codec = 'av1';
+  const editionEntry = SUB_EDITION_PATTERNS.find(([, re]) => re.test(raw));
+  const yearMatch = raw.match(/\b(19\d{2}|20\d{2})\b/);
+  return {
+    source: source?.key ?? '',
+    family: source?.family ?? '',
+    resolution,
+    codec,
+    edition: editionEntry?.[0] ?? '',
+    year: yearMatch?.[1] ?? '',
+    group: extractReleaseGroup(raw)
+  };
+}
+
+/**
+ * Score how well a subtitle release name matches the playing video's release
+ * name. Higher is better; 0 means no usable release signal.
+ */
+export function scoreSubtitleMatch(entry, mediaName) {
+  if (!entry || !mediaName) return 0;
+  const media = extractReleaseInfo(mediaName);
+  if (!media.source && !media.resolution && !media.group && !media.edition) return 0;
+  const haystack = [entry.title, entry.label, entry.release, entry.meta, entry.filename]
+    .filter(Boolean)
+    .join(' ');
+  const sub = extractReleaseInfo(haystack);
+  let score = 0;
+  if (media.source && sub.source) {
+    if (media.source === sub.source) score += 40;
+    else if (media.family === sub.family) score += 26;
+    else score -= 20;
+  } else if (media.family && sub.family && media.family === sub.family) {
+    score += 18;
+  }
+  if (media.resolution && sub.resolution) {
+    score += media.resolution === sub.resolution ? 15 : -8;
+  }
+  if (media.group && sub.group) {
+    score += media.group === sub.group ? 45 : -14;
+  }
+  if (media.codec && sub.codec) {
+    score += media.codec === sub.codec ? 6 : -3;
+  }
+  if (media.edition || sub.edition) {
+    if (media.edition && sub.edition) score += media.edition === sub.edition ? 14 : -18;
+    else if (sub.edition) score -= 12;
+  }
+  if (media.year && sub.year && media.year === sub.year) score += 3;
+  return score;
+}
+
+/** Sort plugin subtitle results so the best release match comes first. */
+export function rankSubtitles(results, mediaName) {
+  const list = Array.isArray(results) ? results : [];
+  if (!mediaName) return list;
+  return list
+    .map((entry, index) => ({ entry, index, score: scoreSubtitleMatch(entry, mediaName) }))
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map(({ entry, score }) => ({ ...entry, matchScore: score }));
+}
+
 // Search every enabled plugin for subtitles matching the playing item.
-export async function searchSubtitles(session, item, plugins = []) {
+export async function searchSubtitles(session, item, plugins = [], options = {}) {
   const enabled = (Array.isArray(plugins) ? plugins : []).filter(
     (plugin) => plugin && plugin.enabled !== false && plugin.baseUrl
   );
@@ -286,7 +408,7 @@ export async function searchSubtitles(session, item, plugins = []) {
       results.push(entry);
     }
   }
-  return { results, errors };
+  return { results: rankSubtitles(results, options?.mediaName ?? ''), errors };
 }
 
 // ----- Advanced subtitle filtering (include / exclude) ----------------------
