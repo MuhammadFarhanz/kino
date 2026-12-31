@@ -109,6 +109,13 @@ const DEFAULT_PREFS = {
   subBackground: 'shadow',
   preferredAudioLang: '',
   preferredSubtitleLang: '',
+  subtitleIncludeLangs: [],
+  subtitleExcludeLangs: [],
+  subtitleExcludeHearingImpaired: false,
+  subtitleExcludeForced: false,
+  subtitleExcludeCommentary: false,
+  subtitleIncludeKeywords: [],
+  subtitleExcludeKeywords: [],
   subtitlePlugins: [],
   homeSections: defaultHomeSections()
 };
@@ -216,6 +223,13 @@ if (typeof window !== 'undefined') {
       const parsed = JSON.parse(event.newValue);
       if (parsed?.subSize !== undefined) ui.prefs.subSize = parsed.subSize;
       if (parsed?.subPosition !== undefined) ui.prefs.subPosition = parsed.subPosition;
+      if (parsed?.subtitleIncludeLangs !== undefined) ui.prefs.subtitleIncludeLangs = parsed.subtitleIncludeLangs;
+      if (parsed?.subtitleExcludeLangs !== undefined) ui.prefs.subtitleExcludeLangs = parsed.subtitleExcludeLangs;
+      if (parsed?.subtitleExcludeHearingImpaired !== undefined) ui.prefs.subtitleExcludeHearingImpaired = parsed.subtitleExcludeHearingImpaired;
+      if (parsed?.subtitleExcludeForced !== undefined) ui.prefs.subtitleExcludeForced = parsed.subtitleExcludeForced;
+      if (parsed?.subtitleExcludeCommentary !== undefined) ui.prefs.subtitleExcludeCommentary = parsed.subtitleExcludeCommentary;
+      if (parsed?.subtitleIncludeKeywords !== undefined) ui.prefs.subtitleIncludeKeywords = parsed.subtitleIncludeKeywords;
+      if (parsed?.subtitleExcludeKeywords !== undefined) ui.prefs.subtitleExcludeKeywords = parsed.subtitleExcludeKeywords;
       if (activePrefsKey !== PREFS_KEY) {
         localStorage.setItem(activePrefsKey, JSON.stringify(ui.prefs));
       }

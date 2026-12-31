@@ -288,3 +288,234 @@ export async function searchSubtitles(session, item, plugins = []) {
   }
   return { results, errors };
 }
+
+// ----- Advanced subtitle filtering (include / exclude) ----------------------
+
+export const SUBTITLE_LANGUAGES = [
+  { code: 'eng', label: 'English', aliases: ['en', 'eng', 'english'] },
+  { code: 'ind', label: 'Indonesian', aliases: ['id', 'in', 'ind', 'indonesian', 'bahasa indonesia'] },
+  { code: 'jpn', label: 'Japanese', aliases: ['ja', 'jp', 'jpn', 'japanese'] },
+  { code: 'kor', label: 'Korean', aliases: ['ko', 'kr', 'kor', 'korean'] },
+  { code: 'chi', label: 'Chinese', aliases: ['zh', 'chi', 'zho', 'chs', 'cht', 'chinese', 'mandarin', 'cantonese'] },
+  { code: 'spa', label: 'Spanish', aliases: ['es', 'spa', 'spanish', 'espanol', 'español', 'latino', 'castellano'] },
+  { code: 'fra', label: 'French', aliases: ['fr', 'fra', 'fre', 'french', 'français', 'francais'] },
+  { code: 'deu', label: 'German', aliases: ['de', 'deu', 'ger', 'german', 'deutsch'] },
+  { code: 'ita', label: 'Italian', aliases: ['it', 'ita', 'italian', 'italiano'] },
+  { code: 'por', label: 'Portuguese', aliases: ['pt', 'por', 'pob', 'pb', 'portuguese', 'português', 'portugues'] },
+  { code: 'rus', label: 'Russian', aliases: ['ru', 'rus', 'russian'] },
+  { code: 'ara', label: 'Arabic', aliases: ['ar', 'ara', 'arabic'] },
+  { code: 'hin', label: 'Hindi', aliases: ['hi', 'hin', 'hindi'] },
+  { code: 'tha', label: 'Thai', aliases: ['th', 'tha', 'thai'] },
+  { code: 'vie', label: 'Vietnamese', aliases: ['vi', 'vie', 'vietnamese'] },
+  { code: 'msa', label: 'Malay', aliases: ['ms', 'msa', 'may', 'malay', 'bahasa melayu'] },
+  { code: 'nld', label: 'Dutch', aliases: ['nl', 'nld', 'dut', 'dutch', 'nederlands'] },
+  { code: 'pol', label: 'Polish', aliases: ['pl', 'pol', 'polish', 'polski'] },
+  { code: 'tur', label: 'Turkish', aliases: ['tr', 'tur', 'turkish', 'türkçe', 'turkce'] },
+  { code: 'swe', label: 'Swedish', aliases: ['sv', 'swe', 'swedish', 'svenska'] },
+  { code: 'nor', label: 'Norwegian', aliases: ['no', 'nor', 'nob', 'nno', 'nb', 'nn', 'norwegian'] },
+  { code: 'dan', label: 'Danish', aliases: ['da', 'dan', 'danish', 'dansk'] },
+  { code: 'fin', label: 'Finnish', aliases: ['fi', 'fin', 'finnish', 'suomi'] },
+  { code: 'ces', label: 'Czech', aliases: ['cs', 'ces', 'cze', 'czech'] },
+  { code: 'hun', label: 'Hungarian', aliases: ['hu', 'hun', 'hungarian', 'magyar'] },
+  { code: 'ron', label: 'Romanian', aliases: ['ro', 'ron', 'rum', 'romanian'] },
+  { code: 'ell', label: 'Greek', aliases: ['el', 'ell', 'gre', 'greek'] },
+  { code: 'heb', label: 'Hebrew', aliases: ['he', 'heb', 'iw', 'hebrew'] },
+  { code: 'ukr', label: 'Ukrainian', aliases: ['uk', 'ukr', 'ukrainian'] },
+  { code: 'tgl', label: 'Filipino', aliases: ['tl', 'tgl', 'fil', 'filipino', 'tagalog'] }
+];
+
+const LANG_ALIAS_MAP = new Map();
+const LANG_LABEL_MAP = new Map();
+const LANG_TITLE_PATTERNS = [];
+
+for (const lang of SUBTITLE_LANGUAGES) {
+  LANG_LABEL_MAP.set(lang.code, lang.label);
+  for (const alias of lang.aliases) {
+    LANG_ALIAS_MAP.set(alias.toLowerCase(), lang.code);
+    if (alias.length >= 4) {
+      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      LANG_TITLE_PATTERNS.push({
+        code: lang.code,
+        re: new RegExp(`(?:^|[^a-z])${escaped}(?:$|[^a-z])`, 'i')
+      });
+    }
+  }
+}
+
+export function normalizeSubLang(lang = '', title = '') {
+  const raw = String(lang ?? '').trim().toLowerCase();
+  if (raw && raw !== 'und' && raw !== 'unknown' && raw !== 'none') {
+    if (LANG_ALIAS_MAP.has(raw)) return LANG_ALIAS_MAP.get(raw);
+    const primary = raw.split(/[-_\s/]/)[0];
+    if (LANG_ALIAS_MAP.has(primary)) return LANG_ALIAS_MAP.get(primary);
+    return primary;
+  }
+  const text = String(title ?? '').trim();
+  if (text) {
+    for (const { code, re } of LANG_TITLE_PATTERNS) {
+      if (re.test(text)) return code;
+    }
+  }
+  return '';
+}
+
+export function languageLabel(code) {
+  const norm = normalizeSubLang(code);
+  return LANG_LABEL_MAP.get(norm) || (norm ? norm.toUpperCase() : 'Unknown');
+}
+
+export function detectSubFlags(entry = {}) {
+  const haystack = [entry.title, entry.label, entry.meta]
+    .filter(Boolean)
+    .join(' ');
+  const isForced =
+    Boolean(entry.forced) ||
+    /\b(forced|signs?\s*(&|and)\s*songs?|signs?\s*only)\b/i.test(haystack);
+  const isHI =
+    Boolean(entry.hearingImpaired) ||
+    /\b(sdh|hi|cc|hearing\s*impaired|closed\s*captions?)\b/i.test(haystack);
+  const isCommentary = /\b(commentary|director'?s?\s*comment)\b/i.test(haystack);
+  return { isForced, isHI, isCommentary };
+}
+
+function normalizeLangList(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const code = normalizeSubLang(item);
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    out.push(code);
+  }
+  return out;
+}
+
+export function parseKeywordList(value) {
+  const items = Array.isArray(value)
+    ? value
+    : String(value ?? '').split(/[,\n]/);
+  const seen = new Set();
+  const out = [];
+  for (const raw of items) {
+    const clean = String(raw ?? '').trim().toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function normalizeSubtitleFilters(raw = {}) {
+  const includeLangs = normalizeLangList(raw?.includeLangs ?? raw?.subtitleIncludeLangs);
+  const includeSet = new Set(includeLangs);
+  const excludeLangs = normalizeLangList(raw?.excludeLangs ?? raw?.subtitleExcludeLangs).filter(
+    (code) => !includeSet.has(code)
+  );
+  return {
+    includeLangs,
+    excludeLangs,
+    excludeHI: Boolean(raw?.excludeHI ?? raw?.subtitleExcludeHearingImpaired),
+    excludeForced: Boolean(raw?.excludeForced ?? raw?.subtitleExcludeForced),
+    excludeCommentary: Boolean(raw?.excludeCommentary ?? raw?.subtitleExcludeCommentary),
+    includeKeywords: parseKeywordList(raw?.includeKeywords ?? raw?.subtitleIncludeKeywords),
+    excludeKeywords: parseKeywordList(raw?.excludeKeywords ?? raw?.subtitleExcludeKeywords)
+  };
+}
+
+export function hasActiveSubtitleFilters(raw) {
+  const f = normalizeSubtitleFilters(raw);
+  return (
+    f.includeLangs.length > 0 ||
+    f.excludeLangs.length > 0 ||
+    f.excludeHI ||
+    f.excludeForced ||
+    f.excludeCommentary ||
+    f.includeKeywords.length > 0 ||
+    f.excludeKeywords.length > 0
+  );
+}
+
+export function filterSubtitles(
+  entries = [],
+  rawFilters = {},
+  { activeId = null, preferredLang = '', showAll = false, query = '' } = {}
+) {
+  const list = Array.isArray(entries) ? entries : [];
+  const f = normalizeSubtitleFilters(rawFilters);
+  const q = String(query ?? '').trim().toLowerCase();
+  const prefCode = normalizeSubLang(preferredLang);
+
+  const includeLangSet = new Set(f.includeLangs);
+  const excludeLangSet = new Set(f.excludeLangs);
+
+  const matchesEntry = (entry) => {
+    const haystack = [
+      entry.title,
+      entry.label,
+      entry.meta,
+      entry.lang,
+      entry.provider,
+      languageLabel(normalizeSubLang(entry.lang, entry.title || entry.label))
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+
+    if (q && !haystack.includes(q)) return false;
+    if (showAll) return true;
+    if (activeId !== null && activeId !== undefined && String(entry.id) === String(activeId)) {
+      return true;
+    }
+
+    const code = normalizeSubLang(entry.lang, entry.title || entry.label || entry.meta);
+    if (excludeLangSet.size > 0 && code && excludeLangSet.has(code)) return false;
+    if (includeLangSet.size > 0 && (!code || !includeLangSet.has(code))) return false;
+
+    const flags = detectSubFlags(entry);
+    if (f.excludeHI && flags.isHI) return false;
+    if (f.excludeForced && flags.isForced) return false;
+    if (f.excludeCommentary && flags.isCommentary) return false;
+
+    if (f.excludeKeywords.length > 0 && f.excludeKeywords.some((kw) => haystack.includes(kw))) {
+      return false;
+    }
+    if (f.includeKeywords.length > 0 && !f.includeKeywords.some((kw) => haystack.includes(kw))) {
+      return false;
+    }
+
+    return true;
+  };
+
+  const visible = [];
+  let hiddenCount = 0;
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    if (matchesEntry(entry)) {
+      visible.push({ entry, idx: i });
+    } else {
+      hiddenCount += 1;
+    }
+  }
+
+  // Sort preferred & included languages first while preserving relative order.
+  const priorityRank = (entry) => {
+    const code = normalizeSubLang(entry.lang, entry.title || entry.label || entry.meta);
+    if (prefCode && code === prefCode) return 0;
+    const incIdx = f.includeLangs.indexOf(code);
+    if (incIdx >= 0) return 1 + incIdx;
+    return 1000;
+  };
+
+  visible.sort((a, b) => {
+    const ra = priorityRank(a.entry);
+    const rb = priorityRank(b.entry);
+    return ra !== rb ? ra - rb : a.idx - b.idx;
+  });
+
+  return {
+    visible: visible.map((x) => x.entry),
+    hiddenCount,
+    totalCount: list.length
+  };
+}

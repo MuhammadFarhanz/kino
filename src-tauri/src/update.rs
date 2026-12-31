@@ -1,6 +1,25 @@
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
+const DESKTOP_MANIFEST_URL: &str =
+    "https://github.com/MuhammadFarhanz/kino/releases/latest/download/latest.json";
+const RELEASES_BASE_URL: &str = "https://github.com/MuhammadFarhanz/kino/releases";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopFallbackUpdateInfo {
+    pub version: String,
+    #[serde(default)]
+    pub notes: String,
+    pub release_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DesktopManifest {
+    version: String,
+    #[serde(default)]
+    notes: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AndroidUpdateInfo {
     pub version: String,
@@ -25,6 +44,95 @@ struct DownloadProgress {
 #[tauri::command]
 pub fn get_app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
+}
+
+/// Fallback update check for desktop builds where the Tauri updater target is
+/// unsupported (e.g. Flatpak, portable tarball, or local dev builds).
+#[tauri::command]
+pub async fn desktop_update_check_fallback(
+    app: AppHandle,
+) -> Result<Option<DesktopFallbackUpdateInfo>, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("Kino-Updater/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Could not create updater client: {e}"))?;
+
+    let response = client
+        .get(DESKTOP_MANIFEST_URL)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("Could not check for updates: {e}"))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let response = response
+        .error_for_status()
+        .map_err(|e| format!("Could not check for updates: {e}"))?;
+    let manifest: DesktopManifest = response
+        .json()
+        .await
+        .map_err(|e| format!("Invalid update manifest: {e}"))?;
+
+    let current = semver::Version::parse(
+        app.package_info()
+            .version
+            .to_string()
+            .trim_start_matches('v'),
+    )
+    .map_err(|e| format!("Invalid installed version: {e}"))?;
+    let latest_str = manifest.version.trim().trim_start_matches('v').to_string();
+    let latest = semver::Version::parse(&latest_str)
+        .map_err(|e| format!("Invalid update version: {e}"))?;
+
+    if latest > current {
+        Ok(Some(DesktopFallbackUpdateInfo {
+            release_url: format!("{RELEASES_BASE_URL}/tag/v{latest_str}"),
+            version: latest_str,
+            notes: manifest.notes,
+        }))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Open a validated http(s) URL in the user's default browser.
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Only http and https URLs can be opened".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Could not open browser: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Could not open browser: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|e| format!("Could not open browser: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = trimmed;
+        Err("Opening external URLs is handled by the browser on this platform".to_string())
+    }
 }
 
 /// Check the Android update manifest. Desktop builds use the Tauri updater plugin.

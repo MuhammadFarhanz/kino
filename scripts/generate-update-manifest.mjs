@@ -55,6 +55,23 @@ export function buildUpdateManifests({
   addPlatform('darwin-aarch64-app', /^Kino_.*_aarch64\.app\.tar\.gz$/);
   addPlatform('darwin-x86_64-app', /^Kino_.*_x86_64\.app\.tar\.gz$/);
 
+  // Generic {os}-{arch} fallbacks so installs without a bundle marker still resolve an update.
+  if (platforms['linux-x86_64-appimage']) {
+    platforms['linux-x86_64'] = platforms['linux-x86_64-appimage'];
+  }
+  if (platforms['windows-x86_64-nsis']) {
+    platforms['windows-x86_64'] = platforms['windows-x86_64-nsis'];
+  }
+  if (platforms['windows-aarch64-nsis']) {
+    platforms['windows-aarch64'] = platforms['windows-aarch64-nsis'];
+  }
+  if (platforms['darwin-aarch64-app']) {
+    platforms['darwin-aarch64'] = platforms['darwin-aarch64-app'];
+  }
+  if (platforms['darwin-x86_64-app']) {
+    platforms['darwin-x86_64'] = platforms['darwin-x86_64-app'];
+  }
+
   const notes = `Kino ${tag} — release notes: https://github.com/${repo}/releases/tag/${tag}`;
   let latestPath = null;
   if (Object.keys(platforms).length > 0) {

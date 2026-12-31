@@ -6,7 +6,8 @@
     updates,
     installUpdate,
     restartApp,
-    dismissUpdate
+    dismissUpdate,
+    openReleasePage
   } from './updates.svelte.js';
 
   const visible = $derived(
@@ -32,12 +33,14 @@
       {#if updates.status === 'available'}
         <p class="text-sm font-semibold">Kino {updates.version} is available</p>
         <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-          Update in place without downloading from the release page.
+          {updates.canAutoInstall
+            ? 'Update in place without downloading from the release page.'
+            : 'Download the new release from GitHub.'}
         </p>
       {:else if updates.status === 'downloading'}
         <p class="text-sm font-semibold">Downloading Kino {updates.version}…</p>
         <p class="mt-0.5 text-xs text-muted-foreground">
-          {percent != null ? `${percent}%` : 'Starting download…'}
+          {percent != null ? `${percent}%` : 'Downloading update…'}
         </p>
       {:else if updates.status === 'installing'}
         <p class="text-sm font-semibold">Installing Kino {updates.version}…</p>
@@ -70,9 +73,17 @@
         <p class="mt-1.5 text-xs text-destructive">{updates.error}</p>
       {/if}
 
-      <div class="mt-2.5 flex items-center gap-2">
+      <div class="mt-2.5 flex flex-wrap items-center gap-2">
         {#if updates.status === 'available'}
-          <Button size="sm" onclick={installUpdate}>Update</Button>
+          <Button size="sm" onclick={installUpdate}>
+            {updates.canAutoInstall ? (updates.error ? 'Retry' : 'Update') : 'Download'}
+          </Button>
+          {#if updates.canAutoInstall && updates.error}
+            <Button size="sm" variant="outline" onclick={() => openReleasePage()}>
+              <Icon name="external-link" class="size-3.5" />
+              GitHub
+            </Button>
+          {/if}
           <Button size="sm" variant="ghost" onclick={dismissUpdate}>Later</Button>
         {:else if updates.status === 'ready'}
           {#if isAndroid}

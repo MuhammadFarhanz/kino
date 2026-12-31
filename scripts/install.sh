@@ -95,10 +95,16 @@ install_appimage() {
   cp "${bundle}/icons/32x32.png" "${icon_root}/32x32/apps/dev.freebuff.kino.png"
   cp "${bundle}/icons/128x128.png" "${icon_root}/128x128/apps/dev.freebuff.kino.png"
   cp "${bundle}/icons/256x256.png" "${icon_root}/256x256/apps/dev.freebuff.kino.png"
-  sed "s|^Exec=.*|Exec=${bin_dir}/kino|" "${bundle}/dev.freebuff.kino.desktop" \
+  sed \
+    -e "s|^Exec=.*|Exec=${bin_dir}/kino|" \
+    -e "s|^Icon=.*|Icon=${icon_root}/256x256/apps/dev.freebuff.kino.png|" \
+    "${bundle}/dev.freebuff.kino.desktop" \
     > "${apps_dir}/dev.freebuff.kino.desktop"
   chmod 644 "${apps_dir}/dev.freebuff.kino.desktop"
 
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$icon_root" >/dev/null 2>&1 || true
+  fi
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
   fi

@@ -1,6 +1,12 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchSubtitleManifest, searchSubtitles } from '../src/lib/subtitles.js';
+import {
+  fetchSubtitleManifest,
+  searchSubtitles,
+  normalizeSubLang,
+  detectSubFlags,
+  filterSubtitles
+} from '../src/lib/subtitles.js';
 
 const originalFetch = globalThis.fetch;
 
@@ -134,5 +140,74 @@ describe('searchSubtitles', () => {
     assert.deepEqual(errors, []);
     assert.equal(results.length, 1);
     assert.ok(requested.includes('https://a.example.com/subtitles/series/tt11280740:1:2.json'));
+  });
+});
+
+describe('advanced subtitle filtering (include / exclude)', () => {
+  it('normalizes ISO-639-1, ISO-639-2, locales, and language names in titles', () => {
+    assert.equal(normalizeSubLang('en'), 'eng');
+    assert.equal(normalizeSubLang('en-US'), 'eng');
+    assert.equal(normalizeSubLang('id'), 'ind');
+    assert.equal(normalizeSubLang('pt-BR'), 'por');
+    assert.equal(normalizeSubLang('und', 'Bahasa Indonesia Full'), 'ind');
+    assert.equal(normalizeSubLang('', 'Japanese (Signs & Songs)'), 'jpn');
+  });
+
+  it('detects hearing impaired, forced, and commentary flags', () => {
+    assert.deepEqual(detectSubFlags({ title: 'English [SDH]' }), {
+      isForced: false,
+      isHI: true,
+      isCommentary: false
+    });
+    assert.deepEqual(detectSubFlags({ title: 'English (Signs & Songs)' }), {
+      isForced: true,
+      isHI: false,
+      isCommentary: false
+    });
+    assert.deepEqual(detectSubFlags({ title: "Director's Commentary" }), {
+      isForced: false,
+      isHI: false,
+      isCommentary: true
+    });
+  });
+
+  it('filters by include/exclude languages, track types, keywords, and preserves active track', () => {
+    const tracks = [
+      { id: 1, lang: 'ara', title: 'Arabic' },
+      { id: 2, lang: 'eng', title: 'English [SDH]' },
+      { id: 3, lang: 'eng', title: 'English Full' },
+      { id: 4, lang: 'ind', title: 'Indonesian' },
+      { id: 5, lang: 'jpn', title: 'Japanese Signs & Songs', forced: true },
+      { id: 6, lang: 'fra', title: 'French Commentary' }
+    ];
+
+    const res = filterSubtitles(
+      tracks,
+      {
+        includeLangs: ['ind', 'eng'],
+        excludeLangs: ['ara'],
+        excludeHI: true,
+        excludeForced: true,
+        excludeCommentary: true
+      },
+      { activeId: 1, preferredLang: 'eng' }
+    );
+
+    // Active track (1) is preserved; eng (3) sorted before ind (4) by preferredLang.
+    assert.deepEqual(
+      res.visible.map((t) => t.id),
+      [3, 4, 1]
+    );
+    assert.equal(res.hiddenCount, 3);
+
+    // Keyword include/exclude
+    const kwRes = filterSubtitles(tracks, {
+      includeKeywords: ['english'],
+      excludeKeywords: ['sdh']
+    });
+    assert.deepEqual(
+      kwRes.visible.map((t) => t.id),
+      [3]
+    );
   });
 });

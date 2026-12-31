@@ -31,7 +31,10 @@ mod waygl;
 mod waygl;
 
 use tauri::{AppHandle, Emitter, Manager};
-use update::{android_update_check, android_update_download, get_app_version};
+use update::{
+    android_update_check, android_update_download, desktop_update_check_fallback, get_app_version,
+    open_external_url,
+};
 
 /// Return the current OS identifier ("linux", "macos", "windows", "android", etc.).
 #[tauri::command]
@@ -586,6 +589,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_platform,
             get_app_version,
+            desktop_update_check_fallback,
+            open_external_url,
             android_update_check,
             android_update_download,
             http_request,

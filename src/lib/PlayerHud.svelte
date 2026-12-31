@@ -2,6 +2,13 @@
   import { onMount } from 'svelte';
   import { invoke, listen } from './tauri.js';
   import { ui, savePrefs } from './state.svelte.js';
+  import {
+    filterSubtitles,
+    hasActiveSubtitleFilters,
+    normalizeSubtitleFilters,
+    normalizeSubLang,
+    languageLabel
+  } from './subtitles.js';
   import Icon from './Icon.svelte';
 
   let { inline = false } = $props();
@@ -74,10 +81,18 @@
   let seekBarEl = $state(null);
   let lastDragSeekAt = 0;
 
-  // Subtitle plugin search state
+  // Subtitle plugin search & advanced filter state
   let subToken = '';
   let subLoading = $state(false);
   let subData = $state(null);
+  let subSearchItemKey = '';
+  let addedPluginUrls = $state(new Set());
+  let subQuery = $state('');
+  let subShowAll = $state(false);
+  let showSubFilters = $state(false);
+  let hasEnabledSubPlugins = $state(false);
+  let preferredSubLang = $state('');
+  let subFilterPrefs = $state(normalizeSubtitleFilters(ui.prefs));
 
   let hideTimer = null;
   let toastTimer = null;
@@ -87,6 +102,53 @@
 
   const subTracks = $derived(tracks.filter((t) => t.kind === 'sub'));
   const audioTracks = $derived(tracks.filter((t) => t.kind === 'audio'));
+  const currentItemKey = $derived(`${meta.title}|${meta.subtitle}`);
+
+  const filteredSubTracks = $derived(
+    filterSubtitles(subTracks, subFilterPrefs, {
+      activeId: ps.sid,
+      preferredLang: preferredSubLang,
+      showAll: subShowAll,
+      query: subQuery
+    })
+  );
+
+  const rawPluginSubs = $derived(
+    Array.isArray(subData?.results) ? subData.results : []
+  );
+
+  const filteredPluginSubs = $derived(
+    filterSubtitles(rawPluginSubs, subFilterPrefs, {
+      preferredLang: preferredSubLang,
+      showAll: subShowAll,
+      query: subQuery
+    })
+  );
+
+  const totalHiddenSubs = $derived(
+    filteredSubTracks.hiddenCount + filteredPluginSubs.hiddenCount
+  );
+
+  const subFiltersActive = $derived(hasActiveSubtitleFilters(subFilterPrefs));
+
+  // Languages present across embedded tracks + plugin results for quick 1-click include/exclude.
+  const availableSubLangs = $derived.by(() => {
+    const codes = new Set([
+      ...subFilterPrefs.includeLangs,
+      ...subFilterPrefs.excludeLangs
+    ]);
+    for (const t of subTracks) {
+      const c = normalizeSubLang(t.lang, t.title);
+      if (c) codes.add(c);
+    }
+    for (const r of rawPluginSubs) {
+      const c = normalizeSubLang(r.lang, r.title || r.label || r.meta);
+      if (c) codes.add(c);
+    }
+    return [...codes]
+      .map((code) => ({ code, label: languageLabel(code) }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  });
 
   const effectivePos = $derived(
     scrubbing && ps.dur > 0 ? scrubFrac * ps.dur : ps.pos
@@ -112,9 +174,56 @@
       const parsed = JSON.parse(raw);
       if (parsed?.skipIntroMode) skipIntroMode = parsed.skipIntroMode;
       if (parsed?.skipRecapMode) skipRecapMode = parsed.skipRecapMode;
+      preferredSubLang = parsed?.preferredSubtitleLang || '';
+      subFilterPrefs = normalizeSubtitleFilters(parsed || {});
+      hasEnabledSubPlugins = Array.isArray(parsed?.subtitlePlugins)
+        ? parsed.subtitlePlugins.some((p) => p && p.enabled !== false && p.baseUrl)
+        : false;
     } catch {
       /* ignore */
     }
+  }
+
+  function updateSubFilterPrefs(patch) {
+    const next = normalizeSubtitleFilters({ ...subFilterPrefs, ...patch });
+    subFilterPrefs = next;
+    ui.prefs.subtitleIncludeLangs = next.includeLangs;
+    ui.prefs.subtitleExcludeLangs = next.excludeLangs;
+    ui.prefs.subtitleExcludeHearingImpaired = next.excludeHI;
+    ui.prefs.subtitleExcludeForced = next.excludeForced;
+    ui.prefs.subtitleExcludeCommentary = next.excludeCommentary;
+    ui.prefs.subtitleIncludeKeywords = next.includeKeywords;
+    ui.prefs.subtitleExcludeKeywords = next.excludeKeywords;
+    savePrefs();
+  }
+
+  // Click cycles language state: neutral -> include -> exclude -> neutral.
+  function cycleLangFilter(code) {
+    const inc = new Set(subFilterPrefs.includeLangs);
+    const exc = new Set(subFilterPrefs.excludeLangs);
+    if (inc.has(code)) {
+      inc.delete(code);
+      exc.add(code);
+    } else if (exc.has(code)) {
+      exc.delete(code);
+    } else {
+      inc.add(code);
+    }
+    updateSubFilterPrefs({ includeLangs: [...inc], excludeLangs: [...exc] });
+  }
+
+  function resetSubFilters() {
+    subQuery = '';
+    subShowAll = false;
+    updateSubFilterPrefs({
+      includeLangs: [],
+      excludeLangs: [],
+      excludeHI: false,
+      excludeForced: false,
+      excludeCommentary: false,
+      includeKeywords: [],
+      excludeKeywords: []
+    });
   }
 
   function skipSegmentKey(kind, start) {
@@ -504,11 +613,13 @@
     showToast(delta === 0 ? 'Subtitle position reset (85%)' : `Subtitle position ${next}%`);
   }
 
-  async function startSubSearch() {
+  async function startSubSearch({ force = false } = {}) {
+    const key = currentItemKey;
+    if (!force && subLoading && subSearchItemKey === key) return;
+    subSearchItemKey = key;
     subToken = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     subLoading = true;
-    subData = null;
-    menu = 'subadd';
+    if (force) subData = null;
     try {
       await invoke('player_request_sub_search', { token: subToken });
     } catch (err) {
@@ -516,6 +627,15 @@
       subData = { status: 'error', results: [], message: String(err?.message ?? err) };
     }
   }
+
+  // Automatically prefetch plugin subtitles once playback is ready so they are
+  // already available the moment the user opens the Subtitles modal.
+  $effect(() => {
+    if (!active || !ps.ready || ps.loadingNext || !hasEnabledSubPlugins) return;
+    const key = currentItemKey;
+    if (!key || subSearchItemKey === key) return;
+    startSubSearch({ force: false });
+  });
 
   async function pickExternalSubtitle(result) {
     if (!result?.url) return;
@@ -525,6 +645,9 @@
         title: result.title || result.label || 'External',
         lang: result.lang || ''
       });
+      const nextAdded = new Set(addedPluginUrls);
+      nextAdded.add(result.url);
+      addedPluginUrls = nextAdded;
       menu = null;
       showToast(`Added: ${result.label || 'Subtitle'}`);
       scheduleHide();
@@ -613,6 +736,9 @@
 
   function toggleMenu(kind) {
     menu = menu === kind ? null : kind;
+    if (menu === 'sub' && hasEnabledSubPlugins && !subLoading && (!subData || subSearchItemKey !== currentItemKey)) {
+      startSubSearch({ force: false });
+    }
     revealHud();
   }
 
@@ -701,6 +827,16 @@
 
   function onKeyDown(event) {
     if (!active) return;
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.target.blur?.();
+        menu = null;
+        scheduleHide();
+      }
+      return;
+    }
     const key = event.key;
 
     if (!ps.ready || ps.loadingNext) {
@@ -961,6 +1097,11 @@
           toastText = '';
           subLoading = false;
           subData = null;
+          subSearchItemKey = '';
+          addedPluginUrls = new Set();
+          subQuery = '';
+          subShowAll = false;
+          showSubFilters = false;
           if (active) {
             syncSkipPrefs();
             autoSkippedKeys = new Set();
@@ -983,6 +1124,12 @@
               pendingNextSubtitle = '';
               autoSkippedKeys = new Set();
               dismissedSkipKeys = new Set();
+              subLoading = false;
+              subData = null;
+              subSearchItemKey = '';
+              addedPluginUrls = new Set();
+              subQuery = '';
+              subShowAll = false;
               menu = null;
             }
           }
@@ -1362,42 +1509,141 @@
       </div>
     {/if}
 
-    <!-- Popover Menus (Subtitles / Add Subtitle / Audio / Speed) -->
+    <!-- Popover Menus (Subtitles / Audio / Speed) -->
     {#if menu}
       <div
-        class="fixed right-5 bottom-[7.25rem] z-30 flex max-h-[min(26rem,calc(100vh-12rem))] w-80 flex-col overflow-hidden rounded-lg border border-border/85 bg-background/92 sm:right-7"
+        class="fixed right-5 bottom-[7.25rem] z-30 flex max-h-[min(32rem,calc(100vh-11rem))] w-[min(22rem,calc(100vw-2.5rem))] flex-col overflow-hidden rounded-lg border border-border/85 bg-background/95 shadow-2xl sm:right-7"
       >
         <div class="flex items-center justify-between border-b border-border/80 px-3.5 py-2.5">
           <div class="flex items-center gap-2">
-            {#if menu === 'subadd'}
-              <button
-                type="button"
-                onclick={() => (menu = 'sub')}
-                class="grid size-6 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
-                aria-label="Back to subtitles"
-              >
-                <Icon name="chevron-left" class="size-4" />
-              </button>
-            {/if}
             <span class="label-silk text-primary">
               {menu === 'sub'
                 ? 'Subtitles'
-                : menu === 'subadd'
-                  ? 'Add Subtitle'
-                  : menu === 'audio'
-                    ? 'Audio Tracks'
-                    : 'Playback Speed'}
+                : menu === 'audio'
+                  ? 'Audio Tracks'
+                  : 'Playback Speed'}
             </span>
+            {#if menu === 'sub' && totalHiddenSubs > 0}
+              <button
+                type="button"
+                onclick={() => (subShowAll = !subShowAll)}
+                class="rounded-sm border border-border/80 bg-card px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground"
+              >
+                {subShowAll ? 'Filtered' : `+${totalHiddenSubs} hidden`}
+              </button>
+            {/if}
           </div>
-          <button
-            type="button"
-            onclick={() => (menu = null)}
-            class="grid size-6 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
-            aria-label="Close menu"
-          >
-            <Icon name="x" class="size-3.5" />
-          </button>
+          <div class="flex items-center gap-1">
+            {#if menu === 'sub'}
+              <button
+                type="button"
+                onclick={() => (showSubFilters = !showSubFilters)}
+                title="Include / Exclude subtitle filters"
+                aria-label="Subtitle filters"
+                class="relative grid size-6 place-items-center rounded-sm transition-colors {showSubFilters || subFiltersActive
+                  ? 'bg-primary/15 text-primary'
+                  : 'text-muted-foreground hover:bg-accent hover:text-foreground'}"
+              >
+                <Icon name="sliders" class="size-3.5" />
+                {#if subFiltersActive}
+                  <span class="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary"></span>
+                {/if}
+              </button>
+            {/if}
+            <button
+              type="button"
+              onclick={() => (menu = null)}
+              class="grid size-6 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+              aria-label="Close menu"
+            >
+              <Icon name="x" class="size-3.5" />
+            </button>
+          </div>
         </div>
+
+        {#if menu === 'sub' && showSubFilters}
+          <div class="space-y-2 border-b border-border/80 bg-card/70 px-3 py-2.5 text-[11px]">
+            <div class="flex items-center gap-1.5">
+              <div class="relative flex-1">
+                <Icon
+                  name="search"
+                  class="pointer-events-none absolute top-1/2 left-2 size-3 -translate-y-1/2 text-muted-foreground"
+                />
+                <input
+                  type="text"
+                  bind:value={subQuery}
+                  placeholder="Filter by language or title…"
+                  class="h-7 w-full rounded-md border border-border bg-background pr-2 pl-6.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                />
+              </div>
+              {#if subFiltersActive || subQuery}
+                <button
+                  type="button"
+                  onclick={resetSubFilters}
+                  title="Reset subtitle filters"
+                  class="rounded-md border border-border bg-background px-2 py-1 font-mono text-[10px] text-muted-foreground hover:border-primary/60 hover:text-foreground"
+                >
+                  Reset
+                </button>
+              {/if}
+            </div>
+
+            <div class="flex flex-wrap gap-1">
+              <button
+                type="button"
+                onclick={() => updateSubFilterPrefs({ excludeHI: !subFilterPrefs.excludeHI })}
+                class="rounded-sm border px-2 py-0.5 font-mono text-[10px] transition-colors {subFilterPrefs.excludeHI
+                  ? 'border-destructive/70 bg-destructive/15 text-destructive'
+                  : 'border-border bg-background text-muted-foreground hover:text-foreground'}"
+              >
+                {subFilterPrefs.excludeHI ? '✕ ' : ''}No SDH/HI
+              </button>
+              <button
+                type="button"
+                onclick={() => updateSubFilterPrefs({ excludeForced: !subFilterPrefs.excludeForced })}
+                class="rounded-sm border px-2 py-0.5 font-mono text-[10px] transition-colors {subFilterPrefs.excludeForced
+                  ? 'border-destructive/70 bg-destructive/15 text-destructive'
+                  : 'border-border bg-background text-muted-foreground hover:text-foreground'}"
+              >
+                {subFilterPrefs.excludeForced ? '✕ ' : ''}No Forced
+              </button>
+              <button
+                type="button"
+                onclick={() => updateSubFilterPrefs({ excludeCommentary: !subFilterPrefs.excludeCommentary })}
+                class="rounded-sm border px-2 py-0.5 font-mono text-[10px] transition-colors {subFilterPrefs.excludeCommentary
+                  ? 'border-destructive/70 bg-destructive/15 text-destructive'
+                  : 'border-border bg-background text-muted-foreground hover:text-foreground'}"
+              >
+                {subFilterPrefs.excludeCommentary ? '✕ ' : ''}No Commentary
+              </button>
+            </div>
+
+            {#if availableSubLangs.length > 0}
+              <div>
+                <p class="mb-1 text-[10px] text-muted-foreground">
+                  Languages (click: Include ✓ · Exclude ✕)
+                </p>
+                <div class="flex max-h-20 flex-wrap gap-1 overflow-y-auto">
+                  {#each availableSubLangs as lang (lang.code)}
+                    {@const isInc = subFilterPrefs.includeLangs.includes(lang.code)}
+                    {@const isExc = subFilterPrefs.excludeLangs.includes(lang.code)}
+                    <button
+                      type="button"
+                      onclick={() => cycleLangFilter(lang.code)}
+                      class="rounded-sm border px-1.5 py-0.5 text-[10px] font-medium transition-colors {isInc
+                        ? 'border-primary bg-primary/15 text-primary'
+                        : isExc
+                          ? 'border-destructive/70 bg-destructive/15 text-destructive'
+                          : 'border-border bg-background text-muted-foreground hover:text-foreground'}"
+                    >
+                      {isInc ? '✓ ' : isExc ? '✕ ' : ''}{lang.label}
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          </div>
+        {/if}
 
         <div class="flex-1 overflow-y-auto p-1.5">
           {#if menu === 'sub'}
@@ -1413,7 +1659,7 @@
                 <Icon name="check" class="size-3.5 text-primary" />
               {/if}
             </button>
-            {#each subTracks as track (track.id)}
+            {#each filteredSubTracks.visible as track (track.id)}
               {@const parts = formatTrackParts(track)}
               {@const isSel = String(track.id) === String(ps.sid)}
               <button
@@ -1436,38 +1682,77 @@
                 {/if}
               </button>
             {/each}
-            <button
-              type="button"
-              onclick={startSubSearch}
-              class="mt-1 flex w-full items-center justify-between rounded-md border border-dashed border-border/80 px-2.5 py-2 text-left text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground"
-            >
-              <span>Search subtitle plugins…</span>
-              <span class="label-silk text-[9px] text-primary">ADD</span>
-            </button>
-          {:else if menu === 'subadd'}
-            {#if subLoading}
-              <div class="flex items-center justify-center gap-2 py-8 font-mono text-xs text-muted-foreground">
-                <div class="size-3.5 animate-spin rounded-full border-2 border-foreground/20 border-t-primary"></div>
-                <span>Searching plugins…</span>
-              </div>
-            {:else if !subData?.results?.length}
-              <p class="px-3 py-6 text-center font-mono text-xs text-muted-foreground">
-                {subData?.message || 'No subtitles found.'}
+            {#if subTracks.length > 0 && filteredSubTracks.visible.length === 0}
+              <p class="px-2.5 py-2 text-[11px] text-muted-foreground">
+                All {subTracks.length} video tracks hidden by filters.
               </p>
-            {:else}
-              {#each subData.results as res, idx (idx)}
-                <button
-                  type="button"
-                  onclick={() => pickExternalSubtitle(res)}
-                  class="flex w-full flex-col rounded-md px-2.5 py-2 text-left text-xs text-foreground transition-colors hover:bg-accent/70"
-                >
-                  <span class="truncate font-medium">{res.label || 'Subtitle'}</span>
-                  {#if res.meta}
-                    <span class="truncate font-mono text-[10px] text-muted-foreground">{res.meta}</span>
-                  {/if}
-                </button>
-              {/each}
             {/if}
+
+            <!-- Plugin subtitles directly available in the Subtitles modal -->
+            <div class="mt-2 border-t border-border/70 pt-2">
+              <div class="flex items-center justify-between px-2.5 pb-1">
+                <span class="label-silk flex items-center gap-1.5 text-[9px] text-muted-foreground">
+                  <Icon name="plug" class="size-3 text-primary/80" />
+                  Plugin Subtitles
+                  {#if filteredPluginSubs.visible.length > 0}
+                    <span class="text-foreground/70">({filteredPluginSubs.visible.length})</span>
+                  {/if}
+                </span>
+                {#if hasEnabledSubPlugins}
+                  <button
+                    type="button"
+                    onclick={() => startSubSearch({ force: true })}
+                    disabled={subLoading}
+                    title="Refresh plugin subtitles"
+                    class="grid size-5 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+                  >
+                    <Icon name="refresh" class="size-3 {subLoading ? 'animate-spin' : ''}" />
+                  </button>
+                {/if}
+              </div>
+
+              {#if !hasEnabledSubPlugins}
+                <p class="px-2.5 py-2 text-[11px] text-muted-foreground">
+                  Add subtitle plugins in Settings → Subtitles.
+                </p>
+              {:else if subLoading}
+                <div class="flex items-center gap-2 px-2.5 py-3 font-mono text-[11px] text-muted-foreground">
+                  <div class="size-3 animate-spin rounded-full border-2 border-foreground/20 border-t-primary"></div>
+                  <span>Searching plugins…</span>
+                </div>
+              {:else if filteredPluginSubs.visible.length > 0}
+                {#each filteredPluginSubs.visible as res, idx (res.url || idx)}
+                  {@const isAdded = addedPluginUrls.has(res.url)}
+                  <button
+                    type="button"
+                    onclick={() => pickExternalSubtitle(res)}
+                    class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors {isAdded
+                      ? 'bg-primary/10 text-primary'
+                      : 'text-foreground hover:bg-accent/70'}"
+                  >
+                    <div class="min-w-0 flex-1">
+                      <div class="truncate font-medium">{res.label || 'Subtitle'}</div>
+                      {#if res.meta}
+                        <div class="truncate font-mono text-[10px] text-muted-foreground">{res.meta}</div>
+                      {/if}
+                    </div>
+                    {#if isAdded}
+                      <Icon name="check" class="size-3.5 shrink-0 text-primary" />
+                    {:else}
+                      <span class="label-silk shrink-0 text-[9px] text-primary/80">USE</span>
+                    {/if}
+                  </button>
+                {/each}
+              {:else if rawPluginSubs.length > 0}
+                <p class="px-2.5 py-2 text-[11px] text-muted-foreground">
+                  All {rawPluginSubs.length} plugin subtitles hidden by filters.
+                </p>
+              {:else}
+                <p class="px-2.5 py-2 font-mono text-[11px] text-muted-foreground">
+                  {subData?.message || 'No plugin subtitles found.'}
+                </p>
+              {/if}
+            </div>
           {:else if menu === 'audio'}
             {#if audioTracks.length === 0}
               <p class="px-3 py-5 text-center font-mono text-xs text-muted-foreground">

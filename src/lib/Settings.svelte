@@ -17,7 +17,8 @@
     updates,
     checkForUpdates,
     installUpdate,
-    restartApp
+    restartApp,
+    openReleasePage
   } from './updates.svelte.js';
   import { isAndroid, isMobile, useWebPlayer } from './tauri.js';
   import { hostOf } from './format.js';
@@ -30,7 +31,13 @@
   import Select from './ui/Select.svelte';
   import ArrSettingsSection from './ArrSettingsSection.svelte';
   import { THEMES } from './themes.js';
-  import { fetchSubtitleManifest } from './subtitles.js';
+  import {
+    fetchSubtitleManifest,
+    SUBTITLE_LANGUAGES,
+    normalizeSubtitleFilters,
+    hasActiveSubtitleFilters,
+    parseKeywordList
+  } from './subtitles.js';
   import {
     getIntroSkipperStatus,
     getIntroSkipperScanStatus,
@@ -51,6 +58,63 @@
   let clearing = $state(false);
   let pluginUrl = $state('');
   let addingPlugin = $state(false);
+  let showAllSubLangs = $state(false);
+  let includeKeywordsText = $state(
+    Array.isArray(ui.prefs.subtitleIncludeKeywords) ? ui.prefs.subtitleIncludeKeywords.join(', ') : ''
+  );
+  let excludeKeywordsText = $state(
+    Array.isArray(ui.prefs.subtitleExcludeKeywords) ? ui.prefs.subtitleExcludeKeywords.join(', ') : ''
+  );
+
+  const subFilters = $derived(normalizeSubtitleFilters(ui.prefs));
+  const subFiltersActive = $derived(hasActiveSubtitleFilters(ui.prefs));
+  const displayedSubLangs = $derived(
+    showAllSubLangs ? SUBTITLE_LANGUAGES : SUBTITLE_LANGUAGES.slice(0, 14)
+  );
+
+  function toggleIncludeLang(code) {
+    const cur = new Set(subFilters.includeLangs);
+    if (cur.has(code)) cur.delete(code);
+    else cur.add(code);
+    ui.prefs.subtitleIncludeLangs = [...cur];
+    if (cur.has(code)) {
+      ui.prefs.subtitleExcludeLangs = subFilters.excludeLangs.filter((c) => c !== code);
+    }
+    savePrefs();
+  }
+
+  function toggleExcludeLang(code) {
+    const cur = new Set(subFilters.excludeLangs);
+    if (cur.has(code)) cur.delete(code);
+    else cur.add(code);
+    ui.prefs.subtitleExcludeLangs = [...cur];
+    if (cur.has(code)) {
+      ui.prefs.subtitleIncludeLangs = subFilters.includeLangs.filter((c) => c !== code);
+    }
+    savePrefs();
+  }
+
+  function commitSubtitleKeywords() {
+    ui.prefs.subtitleIncludeKeywords = parseKeywordList(includeKeywordsText);
+    ui.prefs.subtitleExcludeKeywords = parseKeywordList(excludeKeywordsText);
+    includeKeywordsText = ui.prefs.subtitleIncludeKeywords.join(', ');
+    excludeKeywordsText = ui.prefs.subtitleExcludeKeywords.join(', ');
+    savePrefs();
+  }
+
+  function resetSubtitleFilters() {
+    ui.prefs.subtitleIncludeLangs = [];
+    ui.prefs.subtitleExcludeLangs = [];
+    ui.prefs.subtitleExcludeHearingImpaired = false;
+    ui.prefs.subtitleExcludeForced = false;
+    ui.prefs.subtitleExcludeCommentary = false;
+    ui.prefs.subtitleIncludeKeywords = [];
+    ui.prefs.subtitleExcludeKeywords = [];
+    includeKeywordsText = '';
+    excludeKeywordsText = '';
+    savePrefs();
+    notify('Subtitle filters reset', 'info');
+  }
 
   const isJellyfin = $derived(!session?.type || session.type === 'jellyfin');
   let introSkipper = $state({ loading: false, installed: false, active: false, restartRequired: false, adminRequired: false, version: '', scanTask: null, error: '' });
@@ -829,6 +893,158 @@
       </div>
     </section>
 
+    <!-- Subtitle filters (Include / Exclude) -->
+    <section>
+      <div class="mb-2.5 flex items-center justify-between gap-2">
+        <h3 class="label-silk text-muted-foreground">Subtitle filters</h3>
+        {#if subFiltersActive}
+          <Button variant="ghost" size="sm" class="h-7 text-xs text-muted-foreground" onclick={resetSubtitleFilters}>
+            <Icon name="rotate-ccw" class="size-3.5" />
+            Reset filters
+          </Button>
+        {/if}
+      </div>
+      <div class="divide-y rounded-lg border bg-card">
+        <div class="px-4 py-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class={label}>Include languages</p>
+              <p class={hint}>
+                {#if subFilters.includeLangs.length === 0}
+                  Showing all languages. Select languages to keep only those in the subtitle list.
+                {:else}
+                  Only showing {subFilters.includeLangs.length} selected {subFilters.includeLangs.length === 1 ? 'language' : 'languages'}.
+                {/if}
+              </p>
+            </div>
+            <button
+              type="button"
+              onclick={() => (showAllSubLangs = !showAllSubLangs)}
+              class="shrink-0 text-xs font-medium text-primary hover:underline"
+            >
+              {showAllSubLangs ? 'Show less' : `All ${SUBTITLE_LANGUAGES.length}`}
+            </button>
+          </div>
+          <div class="mt-2.5 flex flex-wrap gap-1.5">
+            {#each displayedSubLangs as lang (lang.code)}
+              {@const included = subFilters.includeLangs.includes(lang.code)}
+              <button
+                type="button"
+                onclick={() => toggleIncludeLang(lang.code)}
+                class="rounded-md border px-2.5 py-1 text-xs font-medium transition-colors {included
+                  ? 'border-primary bg-primary/15 text-primary'
+                  : 'border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground'}"
+              >
+                {included ? '✓ ' : ''}{lang.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <div class="px-4 py-3.5">
+          <div>
+            <p class={label}>Exclude languages</p>
+            <p class={hint}>
+              {#if subFilters.excludeLangs.length === 0}
+                Hide specific languages from both embedded and plugin subtitle lists.
+              {:else}
+                Hiding {subFilters.excludeLangs.length} {subFilters.excludeLangs.length === 1 ? 'language' : 'languages'}.
+              {/if}
+            </p>
+          </div>
+          <div class="mt-2.5 flex flex-wrap gap-1.5">
+            {#each displayedSubLangs as lang (lang.code)}
+              {@const excluded = subFilters.excludeLangs.includes(lang.code)}
+              <button
+                type="button"
+                onclick={() => toggleExcludeLang(lang.code)}
+                class="rounded-md border px-2.5 py-1 text-xs font-medium transition-colors {excluded
+                  ? 'border-destructive/80 bg-destructive/15 text-destructive'
+                  : 'border-border bg-background text-muted-foreground hover:border-destructive/40 hover:text-foreground'}"
+              >
+                {excluded ? '✕ ' : ''}{lang.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <div class={row}>
+          <div>
+            <p class={label}>Exclude Hearing Impaired (SDH / HI / CC)</p>
+            <p class={hint}>Hide tracks tagged SDH, HI, CC, or Hearing Impaired.</p>
+          </div>
+          <Switch
+            bind:checked={ui.prefs.subtitleExcludeHearingImpaired}
+            onchange={onPrefChange}
+            aria-label="Exclude hearing impaired subtitles"
+          />
+        </div>
+
+        <div class={row}>
+          <div>
+            <p class={label}>Exclude Forced &amp; Signs/Songs</p>
+            <p class={hint}>Hide forced tracks and signs &amp; songs-only subtitles.</p>
+          </div>
+          <Switch
+            bind:checked={ui.prefs.subtitleExcludeForced}
+            onchange={onPrefChange}
+            aria-label="Exclude forced subtitles"
+          />
+        </div>
+
+        <div class={row}>
+          <div>
+            <p class={label}>Exclude Commentary</p>
+            <p class={hint}>Hide director or cast commentary subtitle tracks.</p>
+          </div>
+          <Switch
+            bind:checked={ui.prefs.subtitleExcludeCommentary}
+            onchange={onPrefChange}
+            aria-label="Exclude commentary subtitles"
+          />
+        </div>
+
+        <div class="grid gap-3 px-4 py-3.5 sm:grid-cols-2">
+          <div>
+            <p class={label}>Include keywords</p>
+            <p class={hint}>Comma-separated words a subtitle must match (optional).</p>
+            <div class="mt-2">
+              <Input
+                bind:value={includeKeywordsText}
+                placeholder="e.g. full, dialogue"
+                aria-label="Include subtitle keywords"
+                onblur={commitSubtitleKeywords}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitSubtitleKeywords();
+                  }
+                }}
+              />
+            </div>
+          </div>
+          <div>
+            <p class={label}>Exclude keywords</p>
+            <p class={hint}>Comma-separated words to hide (e.g. signs, songs, machine).</p>
+            <div class="mt-2">
+              <Input
+                bind:value={excludeKeywordsText}
+                placeholder="e.g. signs, songs, sdh"
+                aria-label="Exclude subtitle keywords"
+                onblur={commitSubtitleKeywords}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitSubtitleKeywords();
+                  }
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Subtitle plugins -->
     <section>
       <h3 class="label-silk mb-2.5 text-muted-foreground">Subtitle plugins</h3>
@@ -836,8 +1052,8 @@
         <div class="px-4 py-3.5">
           <p class={label}>Add plugin</p>
           <p class={hint}>
-            Paste the manifest URL of a Stremio-compatible subtitle addon. In the player, open
-            CC → Add subtitle… to search your enabled plugins.
+            Paste the manifest URL of a Stremio-compatible subtitle addon. Enabled plugin subtitles
+            appear directly inside the player’s Subtitles modal automatically.
           </p>
           <div class="mt-3 flex gap-2">
             <Input
@@ -1163,10 +1379,21 @@
                 Kino checks for updates automatically on startup.
               {/if}
             </p>
+            {#if updates.error && updates.status !== 'error'}
+              <p class="mt-1 text-xs text-destructive">{updates.error}</p>
+            {/if}
           </div>
-          <div class="flex shrink-0 items-center gap-2">
+          <div class="flex shrink-0 flex-wrap items-center gap-2">
             {#if updates.status === 'available'}
-              <Button size="sm" onclick={installUpdate}>Update now</Button>
+              <Button size="sm" onclick={installUpdate}>
+                {updates.canAutoInstall ? (updates.error ? 'Retry update' : 'Update now') : 'Download update'}
+              </Button>
+              {#if updates.canAutoInstall && updates.error}
+                <Button size="sm" variant="outline" onclick={() => openReleasePage()}>
+                  <Icon name="external-link" class="size-3.5" />
+                  GitHub
+                </Button>
+              {/if}
             {:else if updates.status === 'ready'}
               {#if isAndroid}
                 <Button size="sm" onclick={installUpdate}>Install update</Button>
@@ -1175,7 +1402,16 @@
               {/if}
             {:else if updates.status === 'checking' || updates.status === 'downloading' || updates.status === 'installing'}
               <Button size="sm" variant="outline" disabled>
-                {updates.status === 'checking' ? 'Checking…' : `${updates.progress ?? 0}%`}
+                {updates.status === 'checking'
+                  ? 'Checking…'
+                  : updates.progress != null
+                    ? `${updates.progress}%`
+                    : 'Working…'}
+              </Button>
+            {:else if updates.status === 'unsupported'}
+              <Button size="sm" variant="outline" onclick={() => openReleasePage()}>
+                <Icon name="external-link" class="size-3.5" />
+                Open releases
               </Button>
             {:else}
               <Button size="sm" variant="outline" onclick={() => checkForUpdates()}>

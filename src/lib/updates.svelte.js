@@ -2,6 +2,7 @@ import { invoke, isTauri, isAndroid, isIOS, listen } from './tauri.js';
 import { notify } from './state.svelte.js';
 
 const DISMISS_KEY = 'kino.updateDismissedVersion';
+const RELEASES_LATEST_URL = 'https://github.com/MuhammadFarhanz/kino/releases/latest';
 
 function readDismissedVersion() {
   try {
@@ -11,12 +12,30 @@ function readDismissedVersion() {
   }
 }
 
+function clearDismissedVersion() {
+  updates.dismissedVersion = '';
+  try {
+    localStorage.removeItem(DISMISS_KEY);
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+function releaseTagUrl(version) {
+  const clean = String(version || '').trim().replace(/^v/, '');
+  return clean
+    ? `https://github.com/MuhammadFarhanz/kino/releases/tag/v${clean}`
+    : RELEASES_LATEST_URL;
+}
+
 export const updates = $state({
   status: 'idle', // idle | checking | available | downloading | installing | ready | up-to-date | unsupported | error
   currentVersion: '',
   version: '',
   notes: '',
   url: '',
+  releaseUrl: RELEASES_LATEST_URL,
+  canAutoInstall: true,
   sha256: '',
   downloadedPath: '',
   progress: null,
@@ -33,7 +52,34 @@ function cleanError(err) {
 }
 
 function isUnsupportedTarget(message) {
-  return /target|platform|fallback|not supported|unsupported/i.test(message);
+  return /TargetsNotFound|TargetNotFound|UnsupportedOs|UnsupportedArch|fallback|not supported|unsupported/i.test(
+    message
+  );
+}
+
+async function releaseDesktopHandle() {
+  const prev = desktopUpdate;
+  desktopUpdate = null;
+  if (prev && typeof prev.close === 'function') {
+    await prev.close().catch(() => {});
+  }
+}
+
+export async function openReleasePage(url = updates.releaseUrl || RELEASES_LATEST_URL) {
+  const target = url || RELEASES_LATEST_URL;
+  if (isTauri && !isAndroid && !isIOS) {
+    try {
+      await invoke('open_external_url', { url: target });
+      return;
+    } catch {
+      /* fall back to browser open */
+    }
+  }
+  try {
+    window.open(target, '_blank', 'noopener,noreferrer');
+  } catch {
+    notify(`Open ${target} to download the update.`, 'info');
+  }
 }
 
 export async function initUpdates() {
@@ -67,9 +113,15 @@ export async function checkForUpdates({ silent = false } = {}) {
         updates.version = String(info.version || '').replace(/^v/, '');
         updates.notes = info.notes || '';
         updates.url = info.url || '';
+        updates.releaseUrl = releaseTagUrl(updates.version);
+        updates.canAutoInstall = true;
         updates.sha256 = info.sha256 || '';
         updates.downloadedPath = '';
         updates.status = 'available';
+        if (!silent) {
+          clearDismissedVersion();
+          notify(`Kino ${updates.version} is available`, 'info');
+        }
       } else {
         updates.status = 'up-to-date';
         if (!silent) notify('Kino is up to date', 'success');
@@ -79,34 +131,69 @@ export async function checkForUpdates({ silent = false } = {}) {
 
     if (isIOS) {
       updates.status = 'unsupported';
+      updates.canAutoInstall = false;
       if (!silent) notify('Updates are handled by the App Store.', 'info');
       return;
     }
 
     const { check } = await import('@tauri-apps/plugin-updater');
     const update = await check({ timeout: 30000 });
+    await releaseDesktopHandle();
     if (update) {
       desktopUpdate = update;
-      updates.version = update.version;
+      updates.version = String(update.version || '').replace(/^v/, '');
       updates.notes = update.body || '';
       updates.url = '';
+      updates.releaseUrl = releaseTagUrl(updates.version);
+      updates.canAutoInstall = true;
       updates.sha256 = '';
       updates.downloadedPath = '';
       updates.status = 'available';
+      if (!silent) {
+        clearDismissedVersion();
+        notify(`Kino ${updates.version} is available`, 'info');
+      }
     } else {
-      desktopUpdate = null;
       updates.status = 'up-to-date';
       if (!silent) notify('Kino is up to date', 'success');
     }
   } catch (err) {
     const message = cleanError(err);
-    if (isUnsupportedTarget(message)) {
-      updates.status = 'unsupported';
-      updates.error = '';
-      if (!silent) notify('Automatic updates are not available for this install.', 'info');
-      return;
+    await releaseDesktopHandle();
+
+    // If the Tauri updater rejects this install target (e.g. Flatpak, portable tarball,
+    // or local dev build), fall back to checking latest.json directly so the user still
+    // gets a working update button that opens the release page.
+    if (!isAndroid && !isIOS && isUnsupportedTarget(message)) {
+      try {
+        const fallback = await invoke('desktop_update_check_fallback');
+        if (fallback) {
+          updates.version = String(fallback.version || '').replace(/^v/, '');
+          updates.notes = fallback.notes || '';
+          updates.releaseUrl = fallback.release_url || releaseTagUrl(updates.version);
+          updates.canAutoInstall = false;
+          updates.status = 'available';
+          updates.error = '';
+          if (!silent) {
+            clearDismissedVersion();
+            notify(`Kino ${updates.version} is available`, 'info');
+          }
+          return;
+        }
+        updates.status = 'up-to-date';
+        updates.error = '';
+        if (!silent) notify('Kino is up to date', 'success');
+        return;
+      } catch {
+        updates.status = 'unsupported';
+        updates.canAutoInstall = false;
+        updates.releaseUrl = RELEASES_LATEST_URL;
+        updates.error = '';
+        if (!silent) notify('Automatic updates are not available for this install.', 'info');
+        return;
+      }
     }
-    desktopUpdate = null;
+
     updates.error = message;
     updates.status = silent ? 'idle' : 'error';
     if (!silent) notify(`Could not check for updates: ${message}`, 'error');
@@ -126,13 +213,31 @@ export async function installUpdate() {
     return;
   }
 
+  if (!updates.canAutoInstall) {
+    await openReleasePage(updates.releaseUrl);
+    return;
+  }
+
   if (!desktopUpdate) {
-    await checkForUpdates();
-    if (!desktopUpdate) return;
+    await checkForUpdates({ silent: true });
+    if (!updates.canAutoInstall && updates.status === 'available') {
+      await openReleasePage(updates.releaseUrl);
+      return;
+    }
+    if (!desktopUpdate) {
+      if (updates.status === 'up-to-date') {
+        notify('Kino is already up to date.', 'info');
+      } else {
+        updates.status = 'available';
+        updates.error = updates.error || 'Could not prepare the update. Try downloading from GitHub.';
+        notify(updates.error, 'error');
+      }
+      return;
+    }
   }
 
   updates.status = 'downloading';
-  updates.progress = 0;
+  updates.progress = null;
   updates.error = '';
   let total = 0;
   let downloaded = 0;
@@ -141,7 +246,7 @@ export async function installUpdate() {
     await desktopUpdate.downloadAndInstall((event) => {
       if (event.event === 'Started') {
         total = event.data?.contentLength || 0;
-        updates.progress = 0;
+        updates.progress = total > 0 ? 0 : null;
       } else if (event.event === 'Progress') {
         downloaded += event.data?.chunkLength || 0;
         if (total > 0) {
@@ -152,10 +257,12 @@ export async function installUpdate() {
         updates.status = 'installing';
       }
     });
+    await releaseDesktopHandle();
     updates.progress = 100;
     updates.status = 'ready';
     notify('Update installed. Restart Kino to finish.', 'success');
   } catch (err) {
+    await releaseDesktopHandle();
     updates.status = 'available';
     updates.error = cleanError(err);
     updates.progress = null;
@@ -166,13 +273,21 @@ export async function installUpdate() {
 async function installAndroidUpdate() {
   const bridge = typeof window !== 'undefined' ? window.KinoAndroid : null;
   if (!bridge || typeof bridge.installApk !== 'function') {
-    notify('The Android update installer is unavailable.', 'error');
+    await openReleasePage(updates.releaseUrl);
     return;
+  }
+
+  if (!updates.downloadedPath && (!updates.url || !updates.sha256)) {
+    await checkForUpdates({ silent: true });
+    if (!updates.url || !updates.sha256) {
+      updateError('Could not fetch the Android update package.');
+      return;
+    }
   }
 
   if (!updates.downloadedPath) {
     updates.status = 'downloading';
-    updates.progress = 0;
+    updates.progress = null;
     updates.error = '';
     try {
       progressUnlisten?.();
@@ -232,6 +347,7 @@ function updateError(message) {
 export async function restartApp() {
   if (!isTauri) return;
   try {
+    await invoke('stop_playback').catch(() => {});
     const { relaunch } = await import('@tauri-apps/plugin-process');
     await relaunch();
   } catch (err) {
