@@ -81,8 +81,26 @@ describe('configure-android', () => {
       fs.writeFileSync(path.join(mainDir, 'AndroidManifest.xml'), SAMPLE_MANIFEST, 'utf8');
       fs.writeFileSync(path.join(javaDir, 'MainActivity.kt'), SAMPLE_MAIN_ACTIVITY, 'utf8');
 
-      const { manifestPath, netSecPath, mainActivityPath, receiverPath } =
-        configureAndroidProject(tmp);
+      const iconsDir = path.join(tmp, 'icons-src');
+      fs.mkdirSync(path.join(iconsDir, 'mipmap-xxxhdpi'), { recursive: true });
+      fs.mkdirSync(path.join(iconsDir, 'mipmap-anydpi-v26'), { recursive: true });
+      fs.writeFileSync(path.join(iconsDir, 'mipmap-xxxhdpi', 'ic_launcher.png'), 'kino-icon');
+      fs.writeFileSync(
+        path.join(iconsDir, 'mipmap-anydpi-v26', 'ic_launcher.xml'),
+        '<adaptive-icon />'
+      );
+
+      const { manifestPath, netSecPath, mainActivityPath, receiverPath, iconsCopied } =
+        configureAndroidProject(tmp, { iconsDir });
+      assert.equal(iconsCopied, 2);
+      assert.equal(
+        fs.readFileSync(path.join(mainDir, 'res', 'mipmap-xxxhdpi', 'ic_launcher.png'), 'utf8'),
+        'kino-icon'
+      );
+      assert.equal(
+        fs.readFileSync(path.join(mainDir, 'res', 'mipmap-anydpi-v26', 'ic_launcher_round.xml'), 'utf8'),
+        '<adaptive-icon />'
+      );
       assert.equal(fs.readFileSync(netSecPath, 'utf8'), NETWORK_SECURITY_CONFIG_XML);
       const manifest = fs.readFileSync(manifestPath, 'utf8');
       assert.match(manifest, /android:usesCleartextTraffic="true"/);

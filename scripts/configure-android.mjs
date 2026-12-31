@@ -470,7 +470,24 @@ function findMainActivityPath(mainDir) {
   return null;
 }
 
-export function configureAndroidProject(androidRoot) {
+function copyDirRecursive(srcDir, dstDir) {
+  let count = 0;
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      fs.mkdirSync(dstPath, { recursive: true });
+      count += copyDirRecursive(srcPath, dstPath);
+    } else if (entry.isFile()) {
+      fs.mkdirSync(path.dirname(dstPath), { recursive: true });
+      fs.copyFileSync(srcPath, dstPath);
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function configureAndroidProject(androidRoot, { iconsDir } = {}) {
   const mainDir = path.join(androidRoot, 'app', 'src', 'main');
   const manifestPath = path.join(mainDir, 'AndroidManifest.xml');
   if (!fs.existsSync(manifestPath)) {
@@ -479,10 +496,28 @@ export function configureAndroidProject(androidRoot) {
     );
   }
 
-  const xmlDir = path.join(mainDir, 'res', 'xml');
+  const resDir = path.join(mainDir, 'res');
+  const xmlDir = path.join(resDir, 'xml');
   fs.mkdirSync(xmlDir, { recursive: true });
   const netSecPath = path.join(xmlDir, 'network_security_config.xml');
   fs.writeFileSync(netSecPath, NETWORK_SECURITY_CONFIG_XML, 'utf8');
+
+  // Sync Kino's generated Android launcher icons over Tauri's default template icons.
+  const resolvedIconsDir = iconsDir ?? path.resolve(androidRoot, '..', '..', 'icons', 'android');
+  let iconsCopied = 0;
+  if (fs.existsSync(resolvedIconsDir)) {
+    iconsCopied = copyDirRecursive(resolvedIconsDir, resDir);
+    const adaptiveXml = path.join(resDir, 'mipmap-anydpi-v26', 'ic_launcher.xml');
+    if (fs.existsSync(adaptiveXml)) {
+      fs.copyFileSync(adaptiveXml, path.join(resDir, 'mipmap-anydpi-v26', 'ic_launcher_round.xml'));
+    }
+    for (const stale of [
+      path.join(resDir, 'drawable', 'ic_launcher_background.xml'),
+      path.join(resDir, 'drawable-v24', 'ic_launcher_foreground.xml')
+    ]) {
+      if (fs.existsSync(stale)) fs.rmSync(stale, { force: true });
+    }
+  }
 
   const manifestBefore = fs.readFileSync(manifestPath, 'utf8');
   const manifestAfter = patchAndroidManifest(manifestBefore);
@@ -504,7 +539,7 @@ export function configureAndroidProject(androidRoot) {
     fs.writeFileSync(receiverPath, buildInstallResultReceiverKotlin(pkg), 'utf8');
   }
 
-  return { manifestPath, netSecPath, mainActivityPath, receiverPath };
+  return { manifestPath, netSecPath, mainActivityPath, receiverPath, iconsCopied };
 }
 
 const isDirectRun =
@@ -521,6 +556,7 @@ if (isDirectRun) {
     'Configured Android project:',
     `  - ${res.manifestPath}`,
     `  - ${res.netSecPath}`,
+    ...(res.iconsCopied ? [`  - synced ${res.iconsCopied} Android icon files`] : []),
     ...(res.mainActivityPath ? [`  - ${res.mainActivityPath}`] : []),
     ...(res.receiverPath ? [`  - ${res.receiverPath}`] : [])
   ];
