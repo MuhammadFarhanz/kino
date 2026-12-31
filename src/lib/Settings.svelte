@@ -5,6 +5,10 @@
     HOME_SECTION_CATALOG,
     defaultHomeSections,
     normalizeHomeSections,
+    resolveSubScale,
+    resolveSubPos,
+    DEFAULT_SUB_SCALE,
+    DEFAULT_SUB_POS,
     savePrefs,
     notify
   } from './state.svelte.js';
@@ -655,43 +659,129 @@
 
       {:else if activeTab === 'subtitles'}
     <!-- Subtitles -->
+    {@const curSubScale = resolveSubScale(ui.prefs.subSize)}
+    {@const curSubPos = resolveSubPos(ui.prefs.subPosition)}
+    {@const previewBg =
+      ui.prefs.subBackground === 'box'
+        ? 'rgba(0, 0, 0, 0.8)'
+        : ui.prefs.subBackground === 'none'
+          ? 'transparent'
+          : 'rgba(0, 0, 0, 0.42)'}
     <section>
       <h3 class="label-silk mb-2.5 text-muted-foreground">Subtitles</h3>
       <div class="divide-y rounded-lg border bg-card">
-        <div class={rowStack}>
-          <div>
-            <p class={label}>Size</p>
-            <p class={hint}>How large subtitle text is drawn in the player.</p>
+        <!-- Live Preview -->
+        <div class="p-4">
+          <div
+            class="relative aspect-video max-h-44 w-full overflow-hidden rounded-md border border-border/80 bg-gradient-to-b from-zinc-900 via-zinc-950 to-black"
+          >
+            <div
+              class="pointer-events-none absolute inset-x-4 flex justify-center text-center transition-[bottom] duration-150"
+              style="bottom: {Math.max(3, Math.min(50, 100 - curSubPos))}%;"
+            >
+              <span
+                class="rounded-sm px-2 py-0.5 leading-snug font-medium text-white"
+                style="font-size: {Math.round(curSubScale * 22)}px; background-color: {previewBg}; text-shadow: {ui.prefs.subBackground === 'none' ? 'none' : '0 1px 3px rgba(0,0,0,0.95)'};"
+              >
+                The quick brown fox jumps over the lazy dog.
+              </span>
+            </div>
+            <span class="label-silk absolute top-2 left-2.5 text-[10px] text-white/40">
+              Preview · {Math.round(curSubScale * 100)}% / {curSubPos}%
+            </span>
           </div>
-          <Select
-            class="w-full sm:w-36"
-            bind:value={ui.prefs.subSize}
-            onValueChange={onPrefChange}
-            options={[
-              { value: 'small', label: 'Small' },
-              { value: 'normal', label: 'Normal' },
-              { value: 'large', label: 'Large' },
-              { value: 'huge', label: 'Huge' }
-            ]}
-            aria-label="Subtitle size"
-          />
         </div>
-        <div class={rowStack}>
-          <div>
-            <p class={label}>Position</p>
-            <p class={hint}>Where subtitles sit vertically on the video.</p>
+
+        <div class="space-y-3 p-4">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class={label}>Size</p>
+              <p class={hint}>How large subtitle text is drawn in the player.</p>
+            </div>
+            <span class="font-mono text-xs text-primary">{Math.round(curSubScale * 100)}%</span>
           </div>
-          <Select
-            class="w-full sm:w-36"
-            bind:value={ui.prefs.subPosition}
-            onValueChange={onPrefChange}
-            options={[
-              { value: 'bottom', label: 'Bottom' },
-              { value: 'raised', label: 'Raised' },
-              { value: 'high', label: 'High' }
-            ]}
-            aria-label="Subtitle position"
-          />
+          <div class="flex flex-wrap items-center gap-2">
+            <input
+              type="range"
+              min="30"
+              max="200"
+              step="5"
+              value={Math.round(curSubScale * 100)}
+              oninput={(e) => {
+                ui.prefs.subSize = Number(e.currentTarget.value) / 100;
+                savePrefs();
+              }}
+              aria-label="Subtitle size"
+              class="h-2 min-w-[10rem] flex-1 cursor-pointer accent-primary"
+            />
+            <div class="flex items-center gap-1">
+              {#each [
+                { label: '50%', value: 0.5 },
+                { label: '60%', value: DEFAULT_SUB_SCALE },
+                { label: '80%', value: 0.8 },
+                { label: '100%', value: 1.0 }
+              ] as preset (preset.value)}
+                <button
+                  type="button"
+                  onclick={() => {
+                    ui.prefs.subSize = preset.value;
+                    savePrefs();
+                  }}
+                  class="rounded-sm border px-2 py-1 font-mono text-[11px] transition-colors {Math.abs(curSubScale - preset.value) < 0.01
+                    ? 'border-primary bg-primary/15 text-primary'
+                    : 'border-border bg-background text-muted-foreground hover:text-foreground'}"
+                >
+                  {preset.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+        </div>
+
+        <div class="space-y-3 p-4">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class={label}>Position</p>
+              <p class={hint}>Where subtitles sit vertically on the video (lower % moves higher).</p>
+            </div>
+            <span class="font-mono text-xs text-primary">{curSubPos}%</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <input
+              type="range"
+              min="50"
+              max="100"
+              step="1"
+              value={curSubPos}
+              oninput={(e) => {
+                ui.prefs.subPosition = Number(e.currentTarget.value);
+                savePrefs();
+              }}
+              aria-label="Subtitle position"
+              class="h-2 min-w-[10rem] flex-1 cursor-pointer accent-primary"
+            />
+            <div class="flex items-center gap-1">
+              {#each [
+                { label: '65%', value: 65 },
+                { label: '75%', value: 75 },
+                { label: '85%', value: DEFAULT_SUB_POS },
+                { label: '95%', value: 95 }
+              ] as preset (preset.value)}
+                <button
+                  type="button"
+                  onclick={() => {
+                    ui.prefs.subPosition = preset.value;
+                    savePrefs();
+                  }}
+                  class="rounded-sm border px-2 py-1 font-mono text-[11px] transition-colors {curSubPos === preset.value
+                    ? 'border-primary bg-primary/15 text-primary'
+                    : 'border-border bg-background text-muted-foreground hover:text-foreground'}"
+                >
+                  {preset.label}
+                </button>
+              {/each}
+            </div>
+          </div>
         </div>
         <div class={rowStack}>
           <div>

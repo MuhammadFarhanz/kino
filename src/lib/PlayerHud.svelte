@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { invoke, listen } from './tauri.js';
+  import { ui, savePrefs } from './state.svelte.js';
   import Icon from './Icon.svelte';
 
   let { inline = false } = $props();
@@ -39,8 +40,8 @@
     sid: 'no',
     aid: '',
     subDelay: 0,
-    subScale: 1.0,
-    subPos: 100,
+    subScale: 0.6,
+    subPos: 85,
     cacheDur: 0,
     fullscreen: false,
     mini: false,
@@ -484,19 +485,23 @@
   function adjustSubScale(delta) {
     const next =
       delta === 0
-        ? 1.0
-        : Math.max(0.5, Math.min(2.5, Math.round(((ps.subScale || 1.0) + delta) * 20) / 20));
+        ? 0.6
+        : Math.max(0.3, Math.min(2.5, Math.round(((ps.subScale || 0.6) + delta) * 20) / 20));
     ps.subScale = next;
+    ui.prefs.subSize = next;
+    savePrefs();
     setProp('sub-scale', next.toFixed(2));
-    showToast(`Subtitle size ${Math.round(next * 100)}%`);
+    showToast(delta === 0 ? 'Subtitle size reset (60%)' : `Subtitle size ${Math.round(next * 100)}%`);
   }
 
   function adjustSubPos(delta) {
-    const cur = Number.isFinite(ps.subPos) ? ps.subPos : 100;
-    const next = delta === 0 ? 100 : Math.max(0, Math.min(100, Math.round(cur + delta)));
+    const cur = Number.isFinite(ps.subPos) ? ps.subPos : 85;
+    const next = delta === 0 ? 85 : Math.max(0, Math.min(100, Math.round(cur + delta)));
     ps.subPos = next;
+    ui.prefs.subPosition = next;
+    savePrefs();
     setProp('sub-pos', String(next));
-    showToast(delta === 0 ? 'Subtitle position reset (100%)' : `Subtitle position ${next}%`);
+    showToast(delta === 0 ? 'Subtitle position reset (85%)' : `Subtitle position ${next}%`);
   }
 
   async function startSubSearch() {
@@ -1533,7 +1538,7 @@
                   title="Reset size"
                   class="w-12 rounded-sm border border-border bg-background py-0.5 text-center hover:border-primary/60"
                 >
-                  {Math.round((ps.subScale || 1) * 100)}%
+                  {Math.round((ps.subScale || 0.6) * 100)}%
                 </button>
                 <button
                   type="button"
@@ -1561,7 +1566,7 @@
                   title="Reset position"
                   class="w-12 rounded-sm border border-border bg-background py-0.5 text-center hover:border-primary/60"
                 >
-                  {Math.round(ps.subPos ?? 100)}%
+                  {Math.round(ps.subPos ?? 85)}%
                 </button>
                 <button
                   type="button"

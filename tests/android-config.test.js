@@ -62,6 +62,11 @@ describe('configure-android', () => {
     assert.match(patched, /fun installApk\(path: String\): String/);
     assert.match(patched, /PackageInstaller\.SessionParams/);
     assert.match(patched, /ACTION_MANAGE_UNKNOWN_APP_SOURCES/);
+    assert.match(patched, /ViewCompat\.setOnApplyWindowInsetsListener/);
+    assert.match(patched, /WindowInsetsCompat\.Type\.systemBars\(\)/);
+    assert.match(patched, /WindowInsetsCompat\.Type\.displayCutout\(\)/);
+    assert.match(patched, /OnBackPressedCallback/);
+    assert.match(patched, /__kinoHandleBack/);
 
     // Idempotent on second run.
     assert.equal(patchMainActivity(patched), patched);

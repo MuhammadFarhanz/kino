@@ -1,3 +1,6 @@
+import { httpRequest } from './arr/http.js';
+import { isTauri } from './tauri.js';
+
 // Subtitle format helpers for HTML5 <track> (WebVTT).
 // Converts SubRip (.srt) and ASS/SSA (.ass/.ssa) into clean WebVTT so external
 // server tracks and Stremio subtitle plugins work natively on Android WebView.
@@ -113,11 +116,20 @@ export function toWebVtt(raw) {
 }
 
 export async function fetchSubtitleAsVttBlobUrl(url) {
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(`Subtitle download failed (${res.status})`);
+  let text = '';
+  if (isTauri && /^https?:\/\//i.test(String(url ?? ''))) {
+    const res = await httpRequest(url, { method: 'GET', timeoutMs: 15000 });
+    if (!res.ok) {
+      throw new Error(`Subtitle download failed (${res.status})`);
+    }
+    text = await res.text();
+  } else {
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`Subtitle download failed (${res.status})`);
+    }
+    text = await res.text();
   }
-  const text = await res.text();
   const vtt = toWebVtt(text);
   const blob = new Blob([vtt], { type: 'text/vtt;charset=utf-8' });
   return URL.createObjectURL(blob);

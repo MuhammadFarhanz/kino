@@ -76,6 +76,25 @@ export function normalizeHomeSections(raw) {
   return out;
 }
 
+export const DEFAULT_SUB_SCALE = 0.6;
+export const DEFAULT_SUB_POS = 85;
+export const SUB_SCALE_PRESETS = { small: 0.5, normal: 0.6, large: 0.8, huge: 1.0 };
+export const SUB_POS_PRESETS = { bottom: 85, raised: 75, high: 65 };
+
+export function resolveSubScale(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.max(0.3, Math.min(2.5, Math.round(value * 100) / 100));
+  }
+  return SUB_SCALE_PRESETS[value] ?? DEFAULT_SUB_SCALE;
+}
+
+export function resolveSubPos(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.max(0, Math.min(100, Math.round(value)));
+  }
+  return SUB_POS_PRESETS[value] ?? DEFAULT_SUB_POS;
+}
+
 const PREFS_KEY = 'jellyfin.prefs';
 const DEFAULT_PREFS = {
   autoplayNext: true,
@@ -188,6 +207,22 @@ export function loadProfilePrefs(profileId) {
   } catch {
     /* ignore */
   }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key !== PREFS_KEY || !event.newValue) return;
+    try {
+      const parsed = JSON.parse(event.newValue);
+      if (parsed?.subSize !== undefined) ui.prefs.subSize = parsed.subSize;
+      if (parsed?.subPosition !== undefined) ui.prefs.subPosition = parsed.subPosition;
+      if (activePrefsKey !== PREFS_KEY) {
+        localStorage.setItem(activePrefsKey, JSON.stringify(ui.prefs));
+      }
+    } catch {
+      /* ignore */
+    }
+  });
 }
 
 export function resetSessionState() {

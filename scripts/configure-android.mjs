@@ -42,10 +42,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -56,6 +59,7 @@ class MainActivity : TauriActivity() {
   private var immersiveActive: Boolean = false
   @Volatile
   private var pendingApkPath: String? = null
+  private var kinoWebView: WebView? = null
 
   @Suppress("DEPRECATION")
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,10 +68,12 @@ class MainActivity : TauriActivity() {
     // Route hardware volume keys to media volume instead of ringer.
     volumeControlStream = AudioManager.STREAM_MUSIC
 
-    // Edge-to-edge dark cinema chrome + notch/cutout support.
+    // Keep the app within system bar / cutout safe bounds while browsing, and
+    // go true edge-to-edge only when immersive video playback is active.
     WindowCompat.setDecorFitsSystemWindows(window, false)
-    window.statusBarColor = Color.TRANSPARENT
-    window.navigationBarColor = Color.TRANSPARENT
+    window.decorView.setBackgroundColor(Color.BLACK)
+    window.statusBarColor = Color.BLACK
+    window.navigationBarColor = Color.BLACK
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       window.isNavigationBarContrastEnforced = false
     }
@@ -80,12 +86,51 @@ class MainActivity : TauriActivity() {
     val controller = WindowInsetsControllerCompat(window, window.decorView)
     controller.isAppearanceLightStatusBars = false
     controller.isAppearanceLightNavigationBars = false
+
+    val contentView = findViewById<View>(android.R.id.content)
+    contentView.setBackgroundColor(Color.BLACK)
+    ViewCompat.setOnApplyWindowInsetsListener(contentView) { view, windowInsets ->
+      if (immersiveActive) {
+        view.setPadding(0, 0, 0, 0)
+      } else {
+        val bars = windowInsets.getInsets(
+          WindowInsetsCompat.Type.systemBars() or
+            WindowInsetsCompat.Type.displayCutout() or
+            WindowInsetsCompat.Type.ime()
+        )
+        view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+      }
+      WindowInsetsCompat.CONSUMED
+    }
+    ViewCompat.requestApplyInsets(contentView)
+
+    val backCallback = object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        val wv = kinoWebView
+        if (wv == null) {
+          isEnabled = false
+          onBackPressedDispatcher.onBackPressed()
+          isEnabled = true
+          return
+        }
+        wv.evaluateJavascript("window.__kinoHandleBack ? window.__kinoHandleBack() : false") { result ->
+          if (result != "true") {
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+            isEnabled = true
+          }
+        }
+      }
+    }
+    onBackPressedDispatcher.addCallback(this, backCallback)
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    kinoWebView = webView
     webView.settings.mediaPlaybackRequiresUserGesture = false
     webView.addJavascriptInterface(KinoAndroidBridge(), "KinoAndroid")
+    findViewById<View>(android.R.id.content)?.let { ViewCompat.requestApplyInsets(it) }
   }
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -157,6 +202,12 @@ class MainActivity : TauriActivity() {
       controller.hide(WindowInsetsCompat.Type.systemBars())
     } else {
       controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+    findViewById<View>(android.R.id.content)?.let { content ->
+      if (enabled) {
+        content.setPadding(0, 0, 0, 0)
+      }
+      ViewCompat.requestApplyInsets(content)
     }
   }
 

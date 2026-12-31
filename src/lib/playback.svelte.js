@@ -8,7 +8,15 @@ import {
   reportPlaybackProgress,
   reportPlaybackStopped
 } from './api.js';
-import { ui, notify, recordProgress, savePrefs, unhideNextUpSeries } from './state.svelte.js';
+import {
+  ui,
+  notify,
+  recordProgress,
+  savePrefs,
+  unhideNextUpSeries,
+  resolveSubScale,
+  resolveSubPos
+} from './state.svelte.js';
 import { episodeCode } from './format.js';
 import { themeById, paletteString } from './themes.js';
 import { searchSubtitles } from './subtitles.js';
@@ -42,6 +50,10 @@ export function registerWebPlayerHandlers(handlers) {
 
 export function sendWebPlayerCommand(command) {
   webPlayerHandlers?.onCommand?.(command);
+}
+
+export function handleWebPlayerBack() {
+  return Boolean(webPlayerHandlers?.onBack?.());
 }
 
 export function onWebProgress(posSec, _durSec, isPaused) {
@@ -86,9 +98,6 @@ export function onWebClosed(posSec = 0, durSec = 0, wantNext = false, started = 
     notify(`Finished “${current.title}”`, 'success');
   }
 }
-
-const SUB_SCALE = { small: 0.8, normal: 1, large: 1.25, huge: 1.5 };
-const SUB_POS = { bottom: 100, raised: 90, high: 80 };
 
 function segmentParam(segments) {
   if (!Array.isArray(segments) || segments.length === 0) return null;
@@ -357,8 +366,8 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
         startSeconds,
         subtitles: playback.subtitles ?? [],
         segments: playback.segments ?? [],
-        subtitleScale: SUB_SCALE[ui.prefs.subSize] ?? 1,
-        subtitlePosition: SUB_POS[ui.prefs.subPosition] ?? 100,
+        subtitleScale: resolveSubScale(ui.prefs.subSize),
+        subtitlePosition: resolveSubPos(ui.prefs.subPosition),
         subtitleBackground: ui.prefs.subBackground ?? 'shadow',
         audioLang: ui.prefs.preferredAudioLang || null,
         subtitleLang: ui.prefs.preferredSubtitleLang || null,
@@ -386,8 +395,8 @@ export async function startPlayback(s, rawItem, queue = null, { reuse = false } 
         startSeconds,
         subtitles: playback.subtitles,
         segments: segmentParam(playback.segments),
-        subtitleScale: SUB_SCALE[ui.prefs.subSize] ?? 1,
-        subtitlePosition: SUB_POS[ui.prefs.subPosition] ?? 100,
+        subtitleScale: resolveSubScale(ui.prefs.subSize),
+        subtitlePosition: resolveSubPos(ui.prefs.subPosition),
         subtitleBackground: ui.prefs.subBackground ?? 'shadow',
         audioLang: ui.prefs.preferredAudioLang || null,
         subtitleLang: ui.prefs.preferredSubtitleLang || null,

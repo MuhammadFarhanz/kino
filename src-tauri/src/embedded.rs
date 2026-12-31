@@ -1884,15 +1884,13 @@ fn start_with_backend(
             // Subtitles & external audio isolation.
             set_option(api, handle, "sub-auto", "no")?;
             set_option(api, handle, "audio-file-auto", "no")?;
-            if let Some(scale) = opts.subtitle_scale {
-                if (scale - 1.0).abs() > 0.001 {
-                    let _ = set_option(api, handle, "sub-scale", &format!("{scale:.2}"));
-                }
+            let scale = opts.subtitle_scale.unwrap_or(0.6);
+            if (scale - 1.0).abs() > 0.001 {
+                let _ = set_option(api, handle, "sub-scale", &format!("{scale:.2}"));
             }
-            if let Some(pos) = opts.subtitle_position {
-                if (pos - 100.0).abs() > 0.01 {
-                    let _ = set_option(api, handle, "sub-pos", &format!("{pos:.0}"));
-                }
+            let pos = opts.subtitle_position.unwrap_or(85.0);
+            if (pos - 100.0).abs() > 0.01 {
+                let _ = set_option(api, handle, "sub-pos", &format!("{pos:.0}"));
             }
             match opts.subtitle_background.unwrap_or("shadow") {
                 "box" => {
@@ -2017,8 +2015,8 @@ fn start_with_backend(
             return Err(err);
         }
 
-        let initial_sub_scale = opts.subtitle_scale.unwrap_or(1.0);
-        let initial_sub_pos = opts.subtitle_position.unwrap_or(100.0);
+        let initial_sub_scale = opts.subtitle_scale.unwrap_or(0.6);
+        let initial_sub_pos = opts.subtitle_position.unwrap_or(85.0);
         *CURRENT.lock().map_err(|_| "mpv state is broken.".to_string())? = Some(ActivePlayer {
             app: app.clone(),
             handle: handle as usize,

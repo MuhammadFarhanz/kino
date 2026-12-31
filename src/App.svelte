@@ -22,13 +22,16 @@
   } from './lib/session.js';
   import {
     ui,
+    back,
+    navigate,
+    closeDetail,
     dismissToast,
     notify,
     resetSessionState,
     loadProfilePrefs,
     setActiveProfile
   } from './lib/state.svelte.js';
-  import { player, stopPlayback } from './lib/playback.svelte.js';
+  import { player, stopPlayback, handleWebPlayerBack } from './lib/playback.svelte.js';
   import { stopSocket } from './lib/socket.js';
   import { DEFAULT_THEME } from './lib/themes.js';
   import UpdateBanner from './lib/UpdateBanner.svelte';
@@ -36,6 +39,38 @@
 
   onMount(() => {
     initUpdates();
+    window.__kinoHandleBack = () => {
+      if (player.web && handleWebPlayerBack()) return true;
+      if (player.starting) {
+        stopPlayback();
+        return true;
+      }
+      if (ui.detail) {
+        closeDetail();
+        return true;
+      }
+      if (document.querySelector('[role="dialog"]')) {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        return true;
+      }
+      if (showProfilePicker) {
+        showProfilePicker = false;
+        return true;
+      }
+      if (ui.sidebarOpen) {
+        ui.sidebarOpen = false;
+        return true;
+      }
+      if (back()) return true;
+      if (ui.route.name !== 'home') {
+        navigate({ name: 'home' }, { reset: true });
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete window.__kinoHandleBack;
+    };
   });
 
   let profiles = $state(loadProfiles());

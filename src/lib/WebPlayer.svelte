@@ -9,7 +9,7 @@
     onWebClosed,
     registerWebPlayerHandlers
   } from './playback.svelte.js';
-  import { ui, notify } from './state.svelte.js';
+  import { ui, notify, savePrefs, DEFAULT_SUB_SCALE, DEFAULT_SUB_POS } from './state.svelte.js';
   import { isMobile, hasCoarsePointer, getAndroidBridge } from './tauri.js';
   import { searchSubtitles } from './subtitles.js';
   import { fetchSubtitleAsVttBlobUrl } from './srt.js';
@@ -110,7 +110,10 @@
     dur > 0 ? Math.max(progressPct, Math.min(100, (bufferedEnd / dur) * 100)) : 0
   );
 
-  const subScaleCss = $derived(`${Math.round((cfg?.subtitleScale ?? 1) * 100)}%`);
+  let subScale = $state(DEFAULT_SUB_SCALE);
+  let subPos = $state(DEFAULT_SUB_POS);
+
+  const subScaleCss = $derived(`${Math.round((subScale ?? DEFAULT_SUB_SCALE) * 100)}%`);
   const subBgCss = $derived.by(() => {
     const bg = cfg?.subtitleBackground ?? 'shadow';
     if (bg === 'box') return 'rgba(0, 0, 0, 0.78)';
@@ -118,10 +121,8 @@
     return 'rgba(0, 0, 0, 0.45)';
   });
   const subBottomOffset = $derived.by(() => {
-    const p = cfg?.subtitlePosition ?? 100;
-    if (p <= 80) return '18%';
-    if (p <= 90) return '10%';
-    return '4%';
+    const p = subPos ?? DEFAULT_SUB_POS;
+    return `${Math.max(4, Math.min(40, Math.round(100 - p)))}%`;
   });
 
   const canRotate = $derived(
@@ -266,19 +267,15 @@
 
   function syncTextTracks() {
     if (!videoEl?.textTracks) return;
-    const linePos =
-      (cfg?.subtitlePosition ?? 100) <= 80
-        ? -6
-        : (cfg?.subtitlePosition ?? 100) <= 90
-          ? -4
-          : -2;
+    const p = subPos ?? DEFAULT_SUB_POS;
+    const linePos = p <= 70 ? -6 : p <= 80 ? -5 : p <= 88 ? -4 : p <= 94 ? -3 : -2;
     for (let i = 0; i < videoEl.textTracks.length; i++) {
       const track = videoEl.textTracks[i];
       track.mode = activeSubBlobUrl ? 'showing' : 'disabled';
       if (activeSubBlobUrl && track.cues) {
         for (let c = 0; c < track.cues.length; c++) {
           try {
-            if ('line' in track.cues[c] && track.cues[c].line === 'auto') {
+            if ('line' in track.cues[c]) {
               track.cues[c].line = linePos;
             }
           } catch {
@@ -287,6 +284,29 @@
         }
       }
     }
+  }
+
+  function adjustSubScale(delta) {
+    const next =
+      delta === 0
+        ? DEFAULT_SUB_SCALE
+        : Math.max(0.3, Math.min(2.5, Math.round(((subScale || DEFAULT_SUB_SCALE) + delta) * 20) / 20));
+    subScale = next;
+    ui.prefs.subSize = next;
+    savePrefs();
+    showToast(delta === 0 ? 'Subtitle size reset (60%)' : `Subtitle size ${Math.round(next * 100)}%`);
+    resetHideTimer();
+  }
+
+  function adjustSubPos(delta) {
+    const cur = Number.isFinite(subPos) ? subPos : DEFAULT_SUB_POS;
+    const next = delta === 0 ? DEFAULT_SUB_POS : Math.max(0, Math.min(100, Math.round(cur + delta)));
+    subPos = next;
+    ui.prefs.subPosition = next;
+    savePrefs();
+    syncTextTracks();
+    showToast(delta === 0 ? 'Subtitle position reset (85%)' : `Subtitle position ${next}%`);
+    resetHideTimer();
   }
 
   function syncMediaSession() {
@@ -964,6 +984,8 @@
       dismissedSkipKeys = new Set();
       autoSkippedKeys = new Set();
       audioTracks = [];
+      subScale = cfg.subtitleScale ?? DEFAULT_SUB_SCALE;
+      subPos = cfg.subtitlePosition ?? DEFAULT_SUB_POS;
       activeAudioId = -1;
       activeSubId = 'off';
       activeSubBlobUrl = '';
@@ -1091,7 +1113,16 @@
 
     const unregister = registerWebPlayerHandlers({
       onCommand: handleRemoteCommand,
-      onStop: () => closePlayer(false)
+      onStop: () => closePlayer(false),
+      onBack: () => {
+        if (menu) {
+          menu = null;
+          resetHideTimer();
+          return true;
+        }
+        closePlayer(false);
+        return true;
+      }
     });
 
     const onFsChange = () => {
@@ -1757,15 +1788,13 @@
         {#if menu === 'sub'}
           <div class="flex items-center justify-between px-2.5 py-2">
             <span class="label-silk text-white/60">Subtitles</span>
-            {#if (ui.prefs.subtitlePlugins ?? []).some((p) => p.enabled !== false)}
-              <button
-                type="button"
-                onclick={runSubtitlePluginSearch}
-                class="rounded-sm bg-white/10 px-2.5 py-1 text-[11px] font-medium text-primary"
-              >
-                Search online
-              </button>
-            {/if}
+            <button
+              type="button"
+              onclick={runSubtitlePluginSearch}
+              class="rounded-sm bg-white/10 px-2.5 py-1 text-[11px] font-medium text-primary hover:bg-white/15"
+            >
+              Search online
+            </button>
           </div>
           <button
             type="button"
@@ -1798,6 +1827,66 @@
           {#if subTracks.length === 0}
             <p class="px-3 py-2.5 text-xs text-white/50">No subtitle tracks available.</p>
           {/if}
+          <div class="mt-2 space-y-1.5 border-t border-white/10 px-2.5 pt-2.5 pb-1 font-mono text-[11px]">
+            <div class="flex items-center justify-between">
+              <span class="text-white/65">Size</span>
+              <div class="flex items-center gap-1">
+                <button
+                  type="button"
+                  onclick={() => adjustSubScale(-0.1)}
+                  aria-label="Smaller subtitles"
+                  class="min-h-8 min-w-8 rounded-sm border border-white/15 bg-white/5 px-2 py-0.5 hover:border-primary/60"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  onclick={() => adjustSubScale(0)}
+                  title="Reset size"
+                  class="min-h-8 w-14 rounded-sm border border-white/15 bg-white/5 py-0.5 text-center hover:border-primary/60"
+                >
+                  {Math.round((subScale || DEFAULT_SUB_SCALE) * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onclick={() => adjustSubScale(0.1)}
+                  aria-label="Larger subtitles"
+                  class="min-h-8 min-w-8 rounded-sm border border-white/15 bg-white/5 px-2 py-0.5 hover:border-primary/60"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="text-white/65">Position</span>
+              <div class="flex items-center gap-1">
+                <button
+                  type="button"
+                  onclick={() => adjustSubPos(-5)}
+                  aria-label="Move subtitles up"
+                  class="min-h-8 min-w-8 rounded-sm border border-white/15 bg-white/5 px-2 py-0.5 hover:border-primary/60"
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  onclick={() => adjustSubPos(0)}
+                  title="Reset position"
+                  class="min-h-8 w-14 rounded-sm border border-white/15 bg-white/5 py-0.5 text-center hover:border-primary/60"
+                >
+                  {Math.round(subPos ?? DEFAULT_SUB_POS)}%
+                </button>
+                <button
+                  type="button"
+                  onclick={() => adjustSubPos(5)}
+                  aria-label="Move subtitles down"
+                  class="min-h-8 min-w-8 rounded-sm border border-white/15 bg-white/5 px-2 py-0.5 hover:border-primary/60"
+                >
+                  ↓
+                </button>
+              </div>
+            </div>
+          </div>
         {:else if menu === 'subadd'}
           <div class="flex items-center justify-between px-2.5 py-2">
             <span class="label-silk text-white/60">Online Subtitles</span>
@@ -1821,9 +1910,9 @@
                 class="flex min-h-11 w-full flex-col justify-center rounded-md px-3 py-2 text-left text-xs text-white/90 hover:bg-white/10"
               >
                 <span class="truncate font-medium">{res.title || res.lang || 'Subtitle'}</span>
-                {#if res.source || res.lang}
+                {#if res.meta || res.provider || res.lang}
                   <span class="truncate text-[10px] text-white/55">
-                    {[res.lang, res.source].filter(Boolean).join(' · ')}
+                    {res.meta || [res.lang, res.provider].filter(Boolean).join(' · ')}
                   </span>
                 {/if}
               </button>
@@ -1888,13 +1977,13 @@
 
 <style>
   .kino-web-player video::cue {
-    font-size: var(--kino-sub-scale, 100%);
+    font-size: var(--kino-sub-scale, 60%);
     background-color: var(--kino-sub-bg, rgba(0, 0, 0, 0.45));
     color: #ffffff;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
   }
   .kino-web-player video::-webkit-media-text-track-container {
-    transform: translateY(calc(-1 * var(--kino-sub-bottom, 4%)));
+    transform: translateY(calc(-1 * var(--kino-sub-bottom, 15%)));
   }
   @media (max-height: 430px) {
     .kino-hud-top {

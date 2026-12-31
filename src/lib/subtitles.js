@@ -1,8 +1,17 @@
 import { getItem } from './api.js';
+import { httpRequest } from './arr/http.js';
+import { isTauri } from './tauri.js';
 
 const FETCH_TIMEOUT = 12000;
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT) {
+  if (isTauri) {
+    return httpRequest(url, {
+      method: options.method ?? 'GET',
+      headers: options.headers ?? {},
+      timeoutMs
+    });
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
